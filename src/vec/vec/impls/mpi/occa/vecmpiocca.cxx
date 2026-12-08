@@ -59,7 +59,7 @@ struct ImplMPI : Impl<T> {
 
    Options Database Keys:
 +  -vec_type mpiocca      - sets the vector type to `VECMPIOCCA` during a call to `VecSetFromOptions()`
--  -vec_occa_device props - the OCCA device as OCCA JSON properties, default `{mode: 'Serial'}`
+-  -device_occa_mode mode - the OCCA mode of the `PETSC_DEVICE_OCCA` device, for example Serial or OpenMP
 
    Level: beginner
 
