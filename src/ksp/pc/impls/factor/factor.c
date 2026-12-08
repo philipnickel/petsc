@@ -688,6 +688,13 @@ PetscErrorCode PCFactorSetReuseFill(PC pc, PetscBool flag)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+// The factorization package honors -pc_precision itself (MATSOLVERMUMPS, MATSOLVERSUPERLU_DIST), so PCSetUp() does not run the PC on a twin of the operator
+static PetscErrorCode PCSetPrecision_Factor(PC pc, PetscPrecision precision)
+{
+  PetscFunctionBegin;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 PetscErrorCode PCFactorInitialize(PC pc, MatFactorType ftype)
 {
   PC_Factor *fact = (PC_Factor *)pc->data;
@@ -721,12 +728,14 @@ PetscErrorCode PCFactorInitialize(PC pc, MatFactorType ftype)
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCFactorGetUseInPlace_C", PCFactorGetUseInPlace_Factor));
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCFactorSetReuseOrdering_C", PCFactorSetReuseOrdering_Factor));
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCFactorSetReuseFill_C", PCFactorSetReuseFill_Factor));
+  PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCSetPrecision_C", PCSetPrecision_Factor));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
 PetscErrorCode PCFactorClearComposedFunctions(PC pc)
 {
   PetscFunctionBegin;
+  PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCSetPrecision_C", NULL));
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCFactorSetZeroPivot_C", NULL));
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCFactorGetZeroPivot_C", NULL));
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCFactorSetShiftType_C", NULL));

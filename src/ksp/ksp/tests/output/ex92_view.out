@@ -1,0 +1,17 @@
+KSP Object: 1 MPI process
+  type: fgmres
+PC Object: 1 MPI process
+  type: ksp
+  precision: SINGLE (boundary: on the operator's twin in that precision)
+    KSP Object: (ksp_) 1 MPI process
+      type: cg
+    PC Object: (ksp_) 1 MPI process
+      type: none
+        type: shell
+    type: seqaij
+KSP Object: (f_) 1 MPI process
+  type: cg
+PC Object: (f_) 1 MPI process
+  type: jacobi
+  precision: DOUBLE (boundary: on the operator's twin in that precision)
+    type: shell

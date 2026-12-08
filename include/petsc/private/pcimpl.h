@@ -56,6 +56,11 @@ struct _p_PC {
   PetscInt       presolvedone;
   PetscErrorCode (*postsetup)(PC);
   PetscInt kspnestlevel; /* how many levels of nesting does the KSP have that contains the PC */
+
+  PetscPrecision precision;         /* set with PCSetPrecision(); PETSC_PRECISION_INVALID means that of the operator */
+  PetscBool      precisionboundary; /* the type runs on the operator in another precision, in precisionpc (decided in PCSetUp()) */
+  PC             precisionpc;       /* a PC of the same type on the operator's twin in that precision */
+  Vec            precisionx, precisiony;
 };
 
 PETSC_EXTERN PetscLogEvent PC_SetUp;

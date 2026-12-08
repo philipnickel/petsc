@@ -152,6 +152,7 @@ newvec:
     PetscCall(PetscFree(vec->defaultrandtype));
     PetscCall(PetscFree(((PetscObject)vec)->type_name)); /* free type_name to make vec clean to use, as we might call VecSetType() again */
   }
+  vec->precision = PETSC_SCALAR_PRECISION;
 
   if (vec->map->n < 0 && vec->map->N < 0) {
     vec->ops->create = r;

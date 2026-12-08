@@ -170,7 +170,8 @@ struct _p_Vec {
   size_t    minimum_bytes_pinned_memory; /* minimum data size in bytes for which pinned memory will be allocated */
   PetscBool pinned_memory;               /* PETSC_TRUE if the current host allocation has been made from pinned memory. */
 #endif
-  char *defaultrandtype;
+  char          *defaultrandtype;
+  PetscPrecision precision; /* of the values; an implementation that stores another than PETSC_SCALAR_PRECISION sets it in its create routine */
 };
 
 PETSC_EXTERN PetscLogEvent VEC_SetRandom;

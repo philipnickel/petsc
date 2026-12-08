@@ -717,6 +717,47 @@ typedef enum {
 } PetscCopyMode;
 PETSC_EXTERN const char *const PetscCopyModes[];
 
+/*E
+    PetscPrecision - Precision of a real number
+
+    Values:
++   `PETSC_PRECISION_INVALID`     - an invalid value
+.   `PETSC_PRECISION_BFLOAT16`    - half precision (Google Brain bfloat16)
+.   `PETSC_PRECISION___FP16`      - half precision (IEEE FP16)
+.   `PETSC_PRECISION_SINGLE`      - single precision
+.   `PETSC_PRECISION_DOUBLE`      - double precision
+-   `PETSC_PRECISION___FLOAT128`  - quadruple precision (__float128)
+
+    Level: intermediate
+
+    Note:
+    A preconditioner can run in a precision other than that of `PetscScalar`, see `PCSetPrecision()`
+
+.seealso: `PETSC_SCALAR_PRECISION`, `PCSetPrecision()`, `VecGetPrecision()`, `VecCopyCast()`
+E*/
+
+typedef enum {
+  PETSC_PRECISION_INVALID    = 0,
+  PETSC_PRECISION_BFLOAT16   = 1,
+  PETSC_PRECISION___FP16     = 2,
+  PETSC_PRECISION_SINGLE     = 3,
+  PETSC_PRECISION_DOUBLE     = 4,
+  PETSC_PRECISION___FLOAT128 = 5
+} PetscPrecision;
+
+// The precision of PetscScalar and PetscReal
+#if defined(PETSC_USE_REAL___FP16)
+  #define PETSC_SCALAR_PRECISION PETSC_PRECISION___FP16
+#elif defined(PETSC_USE_REAL_SINGLE)
+  #define PETSC_SCALAR_PRECISION PETSC_PRECISION_SINGLE
+#elif defined(PETSC_USE_REAL_DOUBLE)
+  #define PETSC_SCALAR_PRECISION PETSC_PRECISION_DOUBLE
+#elif defined(PETSC_USE_REAL___FLOAT128)
+  #define PETSC_SCALAR_PRECISION PETSC_PRECISION___FLOAT128
+#endif
+
+PETSC_EXTERN const char *const PetscPrecisionTypes[];
+
 /*MC
     PETSC_FALSE - False value of `PetscBool`
 
