@@ -1,0 +1,29 @@
+PetscDevice Object: 1 MPI process
+  type: occa
+  id: 0
+  [0] OCCA mode: Serial
+PetscDevice Object: 1 MPI process
+  type: occa
+  id: 0
+  [0] OCCA mode: Serial
+PetscDevice Object: 1 MPI process
+  type: occa
+  id: 0
+  [0] OCCA mode: Serial
+PetscDeviceContext Object: 1 MPI process
+  type not yet set
+  stream type: default
+  children: 0
+  PetscDevice Object: 1 MPI process
+    type: occa
+    id: 0
+    [0] OCCA mode: Serial
+PetscDevice Object: 1 MPI process
+  type: occa
+  id: 0
+  [0] OCCA mode: Serial
+PetscDevice Object: 1 MPI process
+  type: occa
+  id: 0
+  [0] OCCA mode: Serial
+EXIT_SUCCESS

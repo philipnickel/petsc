@@ -3,6 +3,8 @@
   See include/petsc/private/vecoccaimpl.hpp for the layout and the table of operations.
 */
 #include <petsc/private/vecoccaimpl.hpp>
+#include <petsc/private/deviceimpl.h>
+#include <petscdevice_occa.h>
 
 using namespace Petsc::vec::occa;
 
@@ -160,13 +162,15 @@ PetscErrorCode VecOccaGetState_Private(OccaState **s)
 {
   PetscFunctionBegin;
   if (!state) {
-    char      props[PETSC_MAX_PATH_LEN] = "{mode: 'Serial'}";
-    PetscBool set;
+    PetscDeviceContext dctx;
+    ::occa::stream     stream;
 
-    PetscCall(PetscOptionsGetString(NULL, NULL, "-vec_occa_device", props, sizeof(props), &set));
+    PetscCall(PetscDeviceContextGetCurrentContextAssertType_Internal(&dctx, PETSC_DEVICE_OCCA));
     PetscCallCXX(state = new OccaState());
-    PetscCallCXX(state->device = ::occa::device(::occa::json::parse(props)));
-    PetscCall(PetscInfo(NULL, "VECOCCA uses the OCCA device %s\n", props));
+    PetscCall(PetscDeviceContextGetOCCADevice(dctx, &state->device));
+    PetscCall(PetscDeviceContextGetOCCAStream(dctx, &stream));
+    PetscCallCXX(state->device.setStream(stream));
+    PetscCall(PetscInfo(NULL, "VECOCCA uses the OCCA device of PetscDeviceContext %s, mode %s\n", ((PetscObject)dctx)->name, state->device.mode().c_str()));
   }
   *s = state;
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -254,7 +258,7 @@ PetscErrorCode Petsc::vec::occa::VecOccaInitializePackage_Private(void)
 
    Options Database Keys:
 +  -vec_type seqocca      - sets the vector type to `VECSEQOCCA` during a call to `VecSetFromOptions()`
--  -vec_occa_device props - the OCCA device as OCCA JSON properties, default `{mode: 'Serial'}`
+-  -device_occa_mode mode - the OCCA mode of the `PETSC_DEVICE_OCCA` device, for example Serial or OpenMP
 
    Level: beginner
 
@@ -314,9 +318,9 @@ static PetscErrorCode VecOccaCheck_Private(Vec v)
   Level: intermediate
 
   Note:
-  The device is created on first use from `-vec_occa_device`, unless `VecOccaSetDevice()` set it.
+  The device is the one of the current `PetscDeviceContext`, of type `PETSC_DEVICE_OCCA`, whose mode is set by `-device_occa_mode`.
 
-.seealso: [](ch_vectors), `VECOCCA`, `VecOccaSetDevice()`, `VecOccaGetMemory()`
+.seealso: [](ch_vectors), `VECOCCA`, `PetscDeviceContextGetOCCADevice()`, `VecOccaGetMemory()`
 @*/
 PetscErrorCode VecOccaGetDevice(occa::device *device)
 {
@@ -326,30 +330,6 @@ PetscErrorCode VecOccaGetDevice(occa::device *device)
   PetscAssertPointer(device, 1);
   PetscCall(VecOccaGetDevice_Private(&d));
   *device = *d;
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
-/*@C
-  VecOccaSetDevice - Sets the OCCA device on which `VECOCCA` vectors keep their values
-
-  Not Collective
-
-  Input Parameter:
-. device - the OCCA device
-
-  Level: intermediate
-
-  Note:
-  Call it before creating any `VECOCCA`, so an application and PETSc share one device.
-
-.seealso: [](ch_vectors), `VECOCCA`, `VecOccaGetDevice()`
-@*/
-PetscErrorCode VecOccaSetDevice(occa::device device)
-{
-  PetscFunctionBegin;
-  if (!state) PetscCallCXX(state = new OccaState());
-  PetscCallCXX(state->kernels.clear());
-  PetscCallCXX(state->device = device);
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
