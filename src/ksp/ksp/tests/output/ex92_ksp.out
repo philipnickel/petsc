@@ -1,0 +1,2 @@
+Solve in double, PC in SINGLE: CONVERGED_RTOL, relative residual below 1e-9: yes
+Solve in single, PC in DOUBLE: CONVERGED_RTOL, relative residual below 1e-4: yes

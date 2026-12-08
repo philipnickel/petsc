@@ -467,6 +467,7 @@ int main(int argc, char **argv)
   PetscCall(MatDestroy(&shell));
   PetscCall(VecDestroy(&b));
   PetscCall(VecDestroy(&x));
+  PetscCall(PetscObjectComposeFunction((PetscObject)A, "MatGetPrecisionTwin_C", NULL));
   PetscCall(MatDestroy(&A));
   PetscCall(PetscFinalize());
   return 0;
@@ -488,6 +489,6 @@ int main(int argc, char **argv)
 
    test:
       suffix: same
-      args: -ksp_type cg -pc_type jacobi -pc_precision double -f_ksp_type cg -f_pc_type none -f_pc_precision single
+      args: -ksp_type cg -pc_type jacobi -pc_precision double -f_ksp_type fgmres -f_pc_type ksp -f_pc_precision single -f_ksp_ksp_type cg -f_ksp_ksp_max_it 5 -f_ksp_pc_type none
 
 TEST*/
