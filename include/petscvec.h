@@ -324,6 +324,8 @@ PETSC_EXTERN PetscErrorCode VecMax(Vec, PetscInt *, PetscReal *);
 PETSC_EXTERN PetscErrorCode VecMin(Vec, PetscInt *, PetscReal *);
 PETSC_EXTERN PetscErrorCode VecScale(Vec, PetscScalar);
 PETSC_EXTERN PetscErrorCode VecCopy(Vec, Vec);
+PETSC_EXTERN PetscErrorCode VecCopyCast(Vec, Vec);
+PETSC_EXTERN PetscErrorCode VecGetPrecision(Vec, PetscPrecision *);
 PETSC_EXTERN PetscErrorCode VecSetRandom(Vec, PetscRandom);
 PETSC_EXTERN PetscErrorCode VecSetRandomGaussian(Vec, PetscRandom, PetscReal, PetscReal);
 PETSC_EXTERN PetscErrorCode VecSet(Vec, PetscScalar);

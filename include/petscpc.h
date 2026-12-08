@@ -68,6 +68,8 @@ PETSC_EXTERN PetscErrorCode PCMatApplyTranspose(PC, Mat, Mat);
 PETSC_EXTERN PetscErrorCode PCApplyTransposeExists(PC, PetscBool *);
 PETSC_EXTERN PetscErrorCode PCApplyBAorABTranspose(PC, PCSide, Vec, Vec, Vec);
 PETSC_EXTERN PetscErrorCode PCSetReusePreconditioner(PC, PetscBool);
+PETSC_EXTERN PetscErrorCode PCSetPrecision(PC, PetscPrecision);
+PETSC_EXTERN PetscErrorCode PCGetPrecision(PC, PetscPrecision *);
 PETSC_EXTERN PetscErrorCode PCGetReusePreconditioner(PC, PetscBool *);
 PETSC_EXTERN PetscErrorCode PCSetErrorIfFailure(PC, PetscBool);
 
