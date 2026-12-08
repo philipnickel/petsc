@@ -146,6 +146,7 @@ PETSC_INTERN PetscErrorCode VecOccaInitializePackage_Private(void);
 PETSC_INTERN PetscErrorCode VecOccaGetDevice_Private(::occa::device **);
 PETSC_INTERN PetscErrorCode VecOccaGetKernel_Private(const char *, const char *, ::occa::kernel *);
 PETSC_INTERN PetscErrorCode VecOccaGetMemType_Private(PetscMemType *);
+PETSC_INTERN PetscErrorCode VecOccaGetChunks_Private(PetscInt *);
 PETSC_INTERN PetscErrorCode VecOccaCopyCast_Private(Vec, Vec);
 PETSC_INTERN PetscInt       VecOccaSubVectorStateId;
 
@@ -311,15 +312,24 @@ struct Impl {
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
-  static PetscInt NumBlocks(PetscInt n) noexcept { return PetscMin((n + block - 1) / block, (PetscInt)max_blocks); }
+  // blocks of a reduction: the device's pieces in the CPU shape of the kernels, else enough blocks of BLOCK threads
+  static PetscErrorCode NumBlocks(PetscInt n, PetscInt *nb) noexcept
+  {
+    PetscInt chunks;
+
+    PetscFunctionBegin;
+    PetscCall(VecOccaGetChunks_Private(&chunks));
+    *nb = chunks > 0 ? chunks : PetscMin((n + block - 1) / block, (PetscInt)max_blocks);
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
 
   // sum (or, for "max", the maximum) of the per-block partial results of a reduction kernel
   template <typename... Args>
   static PetscErrorCode Reduce(Vec v, const char *name, bool is_max, PetscReal *result, Args &&...args) noexcept
   {
-    auto           *o  = VecOccaCast<T>(v);
-    const PetscInt  n  = v->map->n;
-    const PetscInt  nb = NumBlocks(n);
+    auto           *o = VecOccaCast<T>(v);
+    const PetscInt  n = v->map->n;
+    PetscInt        nb;
     double          partial[max_blocks];
     ::occa::kernel  k;
     ::occa::device *dev;
@@ -327,6 +337,7 @@ struct Impl {
 
     PetscFunctionBegin;
     if (n) {
+      PetscCall(NumBlocks(n, &nb));
       if (!o->partial.isInitialized()) {
         PetscCall(VecOccaGetDevice_Private(&dev));
         PetscCallCXX(o->partial = dev->malloc<double>(max_blocks));
@@ -669,6 +680,7 @@ struct Impl {
   static PetscErrorCode copy(Vec x, Vec y) noexcept
   {
     ::occa::memory xd, yd;
+    ::occa::kernel k;
 
     PetscFunctionBegin;
     if (!AllOnDevice(x, y)) PetscCall(VECOCCA_HOST(copy, true)(x, y));
@@ -678,10 +690,12 @@ struct Impl {
         PetscCall(PetscArraycpy(HostArray(y), HostArray(x), x->map->n));
         y->offloadmask = PETSC_OFFLOAD_CPU;
       } else {
+        // a kernel, not a memory copy, so that OpenMP threads share the work
         PetscCall(DeviceRead(x, &xd));
         PetscCall(DeviceWrite(y, &yd));
+        PetscCall(Kernel("vecocca_copy", &k));
         PetscCall(PetscLogGpuTimeBegin());
-        if (x->map->n) PetscCallCXX(yd.copyFrom(xd, x->map->n));
+        if (x->map->n) PetscCallCXX(k(x->map->n, xd, yd));
         PetscCall(PetscLogGpuTimeEnd());
       }
     }

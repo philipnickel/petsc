@@ -1,6 +1,7 @@
 #include "occadevice.hpp"
 
-#include <limits> // std::numeric_limits
+#include <cstdlib> // std::getenv
+#include <limits>  // std::numeric_limits
 
 namespace Petsc
 {
@@ -22,11 +23,37 @@ static bool OccaModeIsHost(const std::string &mode)
   return mode == "Serial" || mode == "OpenMP";
 }
 
+/*
+  OCCA 2.0's OpenMP mode adds -fopenmp to the kernels' compiler flags before the Serial mode picks its
+  default flags (OCCA_CXXFLAGS, else CXXFLAGS, else -O3), so it compiles kernels that set no flags of
+  their own with -fopenmp alone, that is without optimization. The OpenMP device gets the Serial
+  mode's default flags as its kernels' flags, so that both modes compile a kernel with the same flags.
+*/
+static PetscErrorCode OccaSerialCompilerFlags(std::string *flags)
+{
+  const char *env = nullptr;
+
+  PetscFunctionBegin;
+  for (const char *name : {"OCCA_CXXFLAGS", "CXXFLAGS"}) {
+    env = std::getenv(name);
+    if (env && env[0]) break;
+    env = nullptr;
+  }
+  PetscCallCXX(*flags = env ? env : "-O3");
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 PetscErrorCode Device::properties_(int id, ::occa::json *props) noexcept
 {
   PetscFunctionBegin;
   PetscCallCXX((*props)["mode"] = mode_);
   if (!OccaModeIsHost(mode_)) PetscCallCXX((*props)["device_id"] = id);
+  if (mode_ == "OpenMP") {
+    std::string flags;
+
+    PetscCall(OccaSerialCompilerFlags(&flags));
+    PetscCallCXX((*props)["kernel/compiler_flags"] = flags);
+  }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
