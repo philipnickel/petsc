@@ -29,6 +29,12 @@
   (VecOccaHost_<op>), so -log_view shows how many host round trips a run made. A DEVICE operation
   whose operands are not all VECOCCA, or are bound to the CPU, runs the same logged host path.
   Moving an operation to the device is a change of its kind here plus its kernel.
+
+  VECOCCASINGLE is the same implementation with float storage (Impl<float>). It has no host copy:
+  its DEVICE and MEMORY-for-the-device operations are its only ones, every HOST_* and getarray
+  slot is NULL, so PETSc refuses what would read its values as PetscScalar ("Cannot get array"),
+  and an operation with an operand that is not a VECOCCASINGLE generates an error. Its values reach
+  other vectors through VecCopyCast() only. Reductions accumulate in double for both types.
 */
 #define VECOCCA_OPS(X) \
   X(duplicate, MEMORY) \
@@ -73,7 +79,7 @@
   X(mdot_local, DEVICE) \
   X(mtdot_local, DEVICE) \
   X(load, HOST_WRITE) \
-  X(reciprocal, HOST_WRITE) \
+  X(reciprocal, DEVICE) \
   X(conjugate, HOST_WRITE) \
   X(setlocaltoglobalmapping, BASE) \
   X(getlocaltoglobalmapping, BASE) \
@@ -88,7 +94,7 @@
   X(abs, BASE) \
   X(exp, BASE) \
   X(log, BASE) \
-  X(shift, BASE) \
+  X(shift, DEVICE) \
   X(create, BASE) \
   X(stridegather, HOST_WRITE) \
   X(stridescatter, HOST_WRITE) \
@@ -116,7 +122,7 @@
   X(getarraywriteandmemtype, MEMORY) \
   X(restorearraywriteandmemtype, MEMORY) \
   X(concatenate, BASE) \
-  X(sum, BASE) \
+  X(sum, DEVICE) \
   X(setpreallocationcoo, HOST_READ) \
   X(setvaluescoo, HOST_WRITE) \
   X(errorwnorm, BASE) \
@@ -140,6 +146,7 @@ PETSC_INTERN PetscErrorCode VecOccaInitializePackage_Private(void);
 PETSC_INTERN PetscErrorCode VecOccaGetDevice_Private(::occa::device **);
 PETSC_INTERN PetscErrorCode VecOccaGetKernel_Private(const char *, const char *, ::occa::kernel *);
 PETSC_INTERN PetscErrorCode VecOccaGetMemType_Private(PetscMemType *);
+PETSC_INTERN PetscErrorCode VecOccaCopyCast_Private(Vec, Vec);
 PETSC_INTERN PetscInt       VecOccaSubVectorStateId;
 
 // The OCCA type name of T, used as dfloat in the kernels
@@ -158,7 +165,7 @@ struct ScalarName<float> {
 template <typename T>
 struct Vec_Occa {
   ::occa::memory d;                                   // device copy of the local values
-  ::occa::memory partial;                             // per-block partial results of reductions
+  ::occa::memory partial;                             // per-block partial results of reductions, in double
   struct _VecOps host_ops                  = {};      // the VECSEQ/VECMPI operations, for the host path
   PetscErrorCode (*setops)(Vec, PetscBool) = nullptr; // fills v->ops for the device or the host
 };
@@ -183,6 +190,9 @@ static inline PetscErrorCode VecOccaLogFlops(PetscLogDouble n)
 template <typename T>
 struct Impl {
   using scalar = T;
+
+  // whether T is PetscScalar, so that a host copy (VECSEQ, VECMPI) can hold the values
+  static constexpr bool IsScalar = std::is_same<T, PetscScalar>::value;
 
   static constexpr int block      = 256; // threads per block in the kernels
   static constexpr int max_blocks = 256; // blocks in a reduction
@@ -224,6 +234,17 @@ struct Impl {
   {
     PetscFunctionBegin;
     PetscCall(DeviceAllocate(v));
+    if constexpr (!IsScalar) {
+      // no host copy: the device memory holds the values from the start, zero
+      if (v->offloadmask != PETSC_OFFLOAD_GPU) {
+        ::occa::kernel k;
+
+        v->offloadmask = PETSC_OFFLOAD_GPU;
+        PetscCall(Kernel("vecocca_set", &k));
+        if (v->map->n) PetscCallCXX(k(v->map->n, (T)0, VecOccaCast<T>(v)->d));
+      }
+      PetscFunctionReturn(PETSC_SUCCESS);
+    }
     if (v->offloadmask == PETSC_OFFLOAD_CPU || v->offloadmask == PETSC_OFFLOAD_UNALLOCATED) {
       const std::size_t bytes = static_cast<std::size_t>(v->map->n) * sizeof(T);
 
@@ -299,7 +320,7 @@ struct Impl {
     auto           *o  = VecOccaCast<T>(v);
     const PetscInt  n  = v->map->n;
     const PetscInt  nb = NumBlocks(n);
-    T               partial[max_blocks];
+    double          partial[max_blocks];
     ::occa::kernel  k;
     ::occa::device *dev;
     PetscReal       r = 0.0;
@@ -308,14 +329,14 @@ struct Impl {
     if (n) {
       if (!o->partial.isInitialized()) {
         PetscCall(VecOccaGetDevice_Private(&dev));
-        PetscCallCXX(o->partial = dev->malloc<T>(max_blocks));
+        PetscCallCXX(o->partial = dev->malloc<double>(max_blocks));
       }
       PetscCall(Kernel(name, &k));
       PetscCall(PetscLogGpuTimeBegin());
       PetscCallCXX(k(n, nb, std::forward<Args>(args)..., o->partial));
       PetscCallCXX(o->partial.copyTo(partial, nb));
       PetscCall(PetscLogGpuTimeEnd());
-      PetscCall(PetscLogGpuToCpu(nb * sizeof(T)));
+      PetscCall(PetscLogGpuToCpu(nb * sizeof(double)));
       for (PetscInt b = 0; b < nb; ++b) r = is_max ? PetscMax(r, (PetscReal)partial[b]) : r + (PetscReal)partial[b];
     }
     *result = r;
@@ -367,6 +388,7 @@ struct Impl {
       PetscErrorCode      ierr  = PETSC_SUCCESS;
 
       PetscFunctionBegin;
+      PetscCheck(IsScalar, PetscObjectComm((PetscObject)v), PETSC_ERR_SUP, "A vector of type %s is combined only with vectors of its type, whose values are on the device; use VecCopyCast() to reach vectors of other types", ((PetscObject)v)->type_name);
       PetscCheck(o && o->host_ops.*slot, PETSC_COMM_SELF, PETSC_ERR_PLIB, "VECOCCA has no host operation for this slot");
       PetscCall(PetscLogEventBegin(event, v, 0, 0, 0));
       PetscCall(SyncHost(v));
@@ -422,6 +444,7 @@ struct Impl {
 
       PetscCallCXX(delete o);
       v->spptr = nullptr;
+      if (!IsScalar) PetscCall(PetscObjectComposeFunction((PetscObject)v, "VecCopyCast_C", NULL));
       PetscCall(host_destroy(v));
     }
     PetscFunctionReturn(PETSC_SUCCESS);
@@ -970,6 +993,114 @@ struct Impl {
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
+  static PetscErrorCode SumLocal(Vec x, PetscScalar *z) noexcept
+  {
+    ::occa::memory xd;
+    PetscReal      r;
+
+    PetscFunctionBegin;
+    PetscCall(DeviceRead(x, &xd));
+    PetscCall(Reduce(x, "vecocca_sum", false, &r, xd));
+    *z = r;
+    PetscCall(VecOccaLogFlops(PetscMax(x->map->n - 1.0, 0.0)));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  static PetscErrorCode sum(Vec x, PetscScalar *z) noexcept
+  {
+    PetscFunctionBegin;
+    if (!AllOnDevice(x)) {
+      const PetscScalar *a;
+
+      PetscCall(VecGetArrayRead(x, &a));
+      *z = 0.0;
+      for (PetscInt i = 0; i < x->map->n; ++i) *z += a[i];
+      PetscCall(VecRestoreArrayRead(x, &a));
+    } else PetscCall(SumLocal(x, z));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  // x = x + alpha, or x = 1 / x where x is not zero
+  template <bool invert>
+  static PetscErrorCode Elementwise(Vec x, PetscScalar alpha) noexcept
+  {
+    ::occa::memory xd;
+    ::occa::kernel k;
+
+    PetscFunctionBegin;
+    PetscCall(DeviceReadWrite(x, &xd));
+    PetscCall(Kernel(invert ? "vecocca_reciprocal" : "vecocca_shift", &k));
+    PetscCall(PetscLogGpuTimeBegin());
+    if (x->map->n) {
+      if (invert) PetscCallCXX(k(x->map->n, xd));
+      else PetscCallCXX(k(x->map->n, (T)alpha, xd));
+    }
+    PetscCall(PetscLogGpuTimeEnd());
+    PetscCall(VecOccaLogFlops(x->map->n));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  static PetscErrorCode shift(Vec x, PetscScalar alpha) noexcept
+  {
+    PetscFunctionBegin;
+    if (!AllOnDevice(x)) {
+      PetscScalar *a;
+
+      PetscCall(VecGetArray(x, &a));
+      for (PetscInt i = 0; i < x->map->n; ++i) a[i] += alpha;
+      PetscCall(VecRestoreArray(x, &a));
+    } else if (alpha != (PetscScalar)0.0) PetscCall(Elementwise<false>(x, alpha));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  static PetscErrorCode reciprocal(Vec x) noexcept
+  {
+    PetscFunctionBegin;
+    if (!AllOnDevice(x)) PetscCall(VECOCCA_HOST(reciprocal, true)(x));
+    else PetscCall(Elementwise<true>(x, 0.0));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // VECOCCASINGLE's own operations: those that a VECOCCA takes from its host copy
+  // ---------------------------------------------------------------------------------------
+
+  // Random values made on the host and copied to the device
+  static PetscErrorCode setrandom(Vec x, PetscRandom r) noexcept
+  {
+    std::vector<T> values;
+    ::occa::memory xd;
+
+    PetscFunctionBegin;
+    PetscCallCXX(values.resize(x->map->n));
+    for (auto &value : values) {
+      PetscScalar v;
+
+      PetscCall(PetscRandomGetValue(r, &v));
+      value = (T)PetscRealPart(v);
+    }
+    PetscCall(DeviceWrite(x, &xd));
+    PetscCall(PetscLogEventBegin(VEC_OccaCopyToDevice, x, 0, 0, 0));
+    if (x->map->n) PetscCallCXX(xd.copyFrom(values.data(), x->map->n));
+    PetscCall(PetscLogCpuToGpu(x->map->n * sizeof(T)));
+    PetscCall(PetscLogEventEnd(VEC_OccaCopyToDevice, x, 0, 0, 0));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  static PetscErrorCode view(Vec x, PetscViewer viewer) noexcept
+  {
+    PetscBool ascii;
+    PetscReal norm;
+
+    PetscFunctionBegin;
+    PetscCall(PetscObjectTypeCompare((PetscObject)viewer, PETSCVIEWERASCII, &ascii));
+    PetscCheck(ascii, PetscObjectComm((PetscObject)x), PETSC_ERR_SUP, "A vector of type %s is viewed with an ASCII viewer only", ((PetscObject)x)->type_name);
+    PetscCall(VecNorm(x, NORM_2, &norm));
+    PetscCall(PetscObjectPrintClassNamePrefixType((PetscObject)x, viewer));
+    PetscCall(PetscViewerASCIIPrintf(viewer, "%" PetscInt_FMT " values in %s precision on the device, 2-norm %g\n", x->map->N, PetscPrecisionTypes[x->precision], (double)norm));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
   // ---------------------------------------------------------------------------------------
   // Filling the operations table from VECOCCA_OPS()
   // ---------------------------------------------------------------------------------------
@@ -979,23 +1110,54 @@ struct Impl {
     const struct _VecOps &h = VecOccaCast<T>(v)->host_ops;
 
     PetscFunctionBegin;
+    if constexpr (!IsScalar) {
+      // the device operations only, and the host ones that touch no values
+      PetscCall(PetscMemzero(v->ops, sizeof(struct _VecOps)));
+#define VECOCCA_SET_SINGLE_DEVICE(op)     v->ops->op = I::op;
+#define VECOCCA_SET_SINGLE_MEMORY(op)     ;
+#define VECOCCA_SET_SINGLE_HOST_READ(op)  ;
+#define VECOCCA_SET_SINGLE_HOST_WRITE(op) ;
+#define VECOCCA_SET_SINGLE_BASE(op)       ;
+#define VECOCCA_SET_SINGLE(op, kind)      VECOCCA_SET_SINGLE_##kind(op)
+      VECOCCA_OPS(VECOCCA_SET_SINGLE)
+#undef VECOCCA_SET_SINGLE
+#undef VECOCCA_SET_SINGLE_BASE
+#undef VECOCCA_SET_SINGLE_HOST_WRITE
+#undef VECOCCA_SET_SINGLE_HOST_READ
+#undef VECOCCA_SET_SINGLE_MEMORY
+#undef VECOCCA_SET_SINGLE_DEVICE
+      v->ops->duplicate               = I::duplicate;
+      v->ops->duplicatevecs           = I::duplicatevecs;
+      v->ops->destroyvecs             = h.destroyvecs;
+      v->ops->destroy                 = I::destroy;
+      v->ops->bindtocpu               = I::bindtocpu;
+      v->ops->getsize                 = h.getsize;
+      v->ops->getlocalsize            = h.getlocalsize;
+      v->ops->setoption               = h.setoption;
+      v->ops->setfromoptions          = h.setfromoptions;
+      v->ops->setlocaltoglobalmapping = h.setlocaltoglobalmapping;
+      v->ops->getlocaltoglobalmapping = h.getlocaltoglobalmapping;
+      v->ops->setrandom               = I::setrandom;
+      v->ops->view                    = I::view;
+    } else {
 #define VECOCCA_SET_DEVICE(op)     v->ops->op = usehost ? h.op : I::op;
 #define VECOCCA_SET_MEMORY(op)     v->ops->op = usehost ? h.op : I::op;
 #define VECOCCA_SET_HOST_READ(op)  v->ops->op = (usehost || !h.op) ? h.op : I::template Host<decltype(&_VecOps::op), &_VecOps::op, false>::Apply;
 #define VECOCCA_SET_HOST_WRITE(op) v->ops->op = (usehost || !h.op) ? h.op : I::template Host<decltype(&_VecOps::op), &_VecOps::op, true>::Apply;
 #define VECOCCA_SET_BASE(op)       v->ops->op = h.op;
 #define VECOCCA_SET(op, kind)      VECOCCA_SET_##kind(op)
-    VECOCCA_OPS(VECOCCA_SET)
+      VECOCCA_OPS(VECOCCA_SET)
 #undef VECOCCA_SET
 #undef VECOCCA_SET_BASE
 #undef VECOCCA_SET_HOST_WRITE
 #undef VECOCCA_SET_HOST_READ
 #undef VECOCCA_SET_MEMORY
 #undef VECOCCA_SET_DEVICE
-    // these stay VECOCCA's own on the host too: the type, its device memory and the binding
-    v->ops->duplicate = I::duplicate;
-    v->ops->destroy   = I::destroy;
-    v->ops->bindtocpu = I::bindtocpu;
+      // these stay VECOCCA's own on the host too: the type, its device memory and the binding
+      v->ops->duplicate = I::duplicate;
+      v->ops->destroy   = I::destroy;
+      v->ops->bindtocpu = I::bindtocpu;
+    }
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
@@ -1016,9 +1178,15 @@ struct Impl {
     o->host_ops.duplicatevecs = VecDuplicateVecs_Default;
     o->setops                 = SetOps<I>;
     v->spptr                  = o;
-    v->offloadmask            = PETSC_OFFLOAD_CPU;
+    v->offloadmask            = IsScalar ? PETSC_OFFLOAD_CPU : PETSC_OFFLOAD_UNALLOCATED;
     v->boundtocpu             = PETSC_FALSE;
     PetscCall(SetOps<I>(v, PETSC_FALSE));
+    if constexpr (!IsScalar) {
+      // no array of PetscScalar: VecGetArray() and its kin generate an error
+      v->petscnative = PETSC_FALSE;
+      v->precision   = PETSC_PRECISION_SINGLE;
+      PetscCall(PetscObjectComposeFunction((PetscObject)v, "VecCopyCast_C", VecOccaCopyCast_Private));
+    }
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 };
@@ -1027,6 +1195,8 @@ template <typename T>
 inline PetscErrorCode Impl<T>::bindtocpu(Vec v, PetscBool usehost) noexcept
 {
   PetscFunctionBegin;
+  PetscCheck(IsScalar || !usehost, PetscObjectComm((PetscObject)v), PETSC_ERR_SUP, "A vector of type %s has no host copy to bind to the CPU", ((PetscObject)v)->type_name);
+  if (!IsScalar) PetscFunctionReturn(PETSC_SUCCESS);
   // the host operations write the host array directly, so the device copy goes stale while bound
   if (usehost) {
     PetscCall(CopyToHost(v));
