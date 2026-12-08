@@ -477,9 +477,11 @@ struct Impl {
 
   static PetscErrorCode restorearrayread(Vec, const PetscScalar **) noexcept { return PETSC_SUCCESS; }
 
+  // The current values too: PCApply_HYPRE() zeroes y with VecSet(), then reads it as its initial guess through VecGetArrayWrite()
   static PetscErrorCode getarraywrite(Vec v, PetscScalar **a) noexcept
   {
     PetscFunctionBegin;
+    PetscCall(CopyToHost(v));
     *a = HostArray(v);
     PetscFunctionReturn(PETSC_SUCCESS);
   }
