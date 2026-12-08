@@ -14,6 +14,7 @@ class Configure(config.package.CMakePackage):
     self.buildLanguages   = ['Cxx']
     self.minCxxVersion    = 'c++17'
     self.minCmakeVersion  = (3,21,0)
+    self.devicePackage    = 1 # like Kokkos, OCCA is a device package even in its CPU modes
     return
 
   def setupDependencies(self, framework):
