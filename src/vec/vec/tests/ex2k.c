@@ -135,4 +135,9 @@ int main(int argc, char **argv)
       suffix: kok
       args: -vec_type kokkos
 
+    test:
+      requires: occa
+      suffix: occa
+      args: -vec_type occa
+
 TEST*/

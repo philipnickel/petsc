@@ -190,7 +190,16 @@ int main(int argc, char **argv)
         requires: kokkos_kernels
 
      test:
+        suffix: 2_occa
+        args: -splitreduction_async -vec_type occa -options_left no
+        requires: occa
+
+     test:
         suffix: kokkos
         args: -vec_type kokkos
         requires: kokkos_kernels
+     test:
+        suffix: occa
+        args: -vec_type occa
+        requires: occa
 TEST*/
