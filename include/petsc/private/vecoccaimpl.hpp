@@ -135,7 +135,7 @@ constexpr std::size_t num_ops = sizeof(struct _VecOps) / sizeof(PetscErrorCode (
 static_assert(num_ops == 0 VECOCCA_OPS(VECOCCA_COUNT_), "VECOCCA_OPS() must list every slot of _VecOps");
 #undef VECOCCA_COUNT_
 
-PETSC_INTERN PetscLogEvent VEC_OccaCopyToDevice, VEC_OccaCopyToHost, VEC_OccaHost[num_ops];
+PETSC_INTERN PetscLogEvent  VEC_OccaCopyToDevice, VEC_OccaCopyToHost, VEC_OccaHost[num_ops];
 PETSC_INTERN PetscErrorCode VecOccaInitializePackage_Private(void);
 PETSC_INTERN PetscErrorCode VecOccaGetDevice_Private(::occa::device **);
 PETSC_INTERN PetscErrorCode VecOccaGetKernel_Private(const char *, const char *, ::occa::kernel *);
@@ -157,9 +157,9 @@ struct ScalarName<float> {
 // The device data of a VECOCCA
 template <typename T>
 struct Vec_Occa {
-  ::occa::memory  d;            // device copy of the local values
-  ::occa::memory  partial;      // per-block partial results of reductions
-  struct _VecOps host_ops = {}; // the VECSEQ/VECMPI operations, for the host path
+  ::occa::memory d;                                   // device copy of the local values
+  ::occa::memory partial;                             // per-block partial results of reductions
+  struct _VecOps host_ops                  = {};      // the VECSEQ/VECMPI operations, for the host path
   PetscErrorCode (*setops)(Vec, PetscBool) = nullptr; // fills v->ops for the device or the host
 };
 
@@ -184,7 +184,7 @@ template <typename T>
 struct Impl {
   using scalar = T;
 
-  static constexpr int block = 256;  // threads per block in the kernels
+  static constexpr int block      = 256; // threads per block in the kernels
   static constexpr int max_blocks = 256; // blocks in a reduction
 
   // ---------------------------------------------------------------------------------------
@@ -209,8 +209,8 @@ struct Impl {
 
   static PetscErrorCode DeviceAllocate(Vec v) noexcept
   {
-    auto         *o = VecOccaCast<T>(v);
-    std::size_t   n = static_cast<std::size_t>(PetscMax(v->map->n, 1));
+    auto           *o = VecOccaCast<T>(v);
+    std::size_t     n = static_cast<std::size_t>(PetscMax(v->map->n, 1));
     ::occa::device *dev;
 
     PetscFunctionBegin;
@@ -296,11 +296,11 @@ struct Impl {
   template <typename... Args>
   static PetscErrorCode Reduce(Vec v, const char *name, bool is_max, PetscReal *result, Args &&...args) noexcept
   {
-    auto          *o  = VecOccaCast<T>(v);
-    const PetscInt n  = v->map->n;
-    const PetscInt nb = NumBlocks(n);
-    T              partial[max_blocks];
-    ::occa::kernel k;
+    auto           *o  = VecOccaCast<T>(v);
+    const PetscInt  n  = v->map->n;
+    const PetscInt  nb = NumBlocks(n);
+    T               partial[max_blocks];
+    ::occa::kernel  k;
     ::occa::device *dev;
     PetscReal       r = 0.0;
 
