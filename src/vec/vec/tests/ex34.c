@@ -178,6 +178,10 @@ int main(int argc, char **argv)
         args: -vec_type kokkos
         suffix: kokkos
       test:
+        requires: occa
+        args: -vec_type occa
+        suffix: occa
+      test:
         requires: hip
         args: -vec_type hip
         suffix: hip

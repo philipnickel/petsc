@@ -84,6 +84,11 @@ int main(int argc, char **args)
       args: -vec_type kokkos
 
     test:
+      suffix: occa
+      requires: occa
+      args: -vec_type occa
+
+    test:
       suffix: cuda
       requires: cuda
       args: -vec_type cuda

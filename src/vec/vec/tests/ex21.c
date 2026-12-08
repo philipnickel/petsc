@@ -60,6 +60,11 @@ int main(int argc, char **argv)
          args: -vec_type {{kokkos mpikokkos}}
 
       test:
+         requires: occa
+         suffix: 1_occa
+         args: -vec_type {{occa mpiocca}}
+
+      test:
          requires: hip
          suffix: 1_hip
          args: -vec_type {{hip mpihip}}
@@ -82,6 +87,11 @@ int main(int argc, char **argv)
          requires: kokkos_kernels
          suffix: 2_kokkos
          args: -vec_type kokkos
+
+      test:
+         requires: occa
+         suffix: 2_occa
+         args: -vec_type occa
 
       test:
          requires: hip

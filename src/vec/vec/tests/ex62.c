@@ -72,6 +72,11 @@ int main(int argc, char **argv)
         args: -vec_type {{seqkokkos mpikokkos kokkos}}
         suffix: kokkos
 
+      test:
+        requires: occa
+        args: -vec_type {{seqocca mpiocca occa}}
+        suffix: occa
+
    testset:
       nsize: 2
       output_file: output/empty.out
@@ -94,5 +99,10 @@ int main(int argc, char **argv)
         requires: kokkos_kernels
         args: -vec_type {{mpikokkos kokkos}}
         suffix: kokkos_2
+
+      test:
+        requires: occa
+        args: -vec_type {{mpiocca occa}}
+        suffix: occa_2
 
 TEST*/

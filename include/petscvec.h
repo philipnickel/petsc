@@ -111,6 +111,9 @@ typedef const char *VecType;
 #define VECSEQKOKKOS   "seqkokkos"
 #define VECMPIKOKKOS   "mpikokkos"
 #define VECKOKKOS      "kokkos" /* seqkokkos on one process and mpikokkos on multiple */
+#define VECSEQOCCA     "seqocca"
+#define VECMPIOCCA     "mpiocca"
+#define VECOCCA        "occa" /* seqocca on one process and mpiocca on multiple */
 
 /* Dynamic creation and loading functions */
 PETSC_EXTERN PetscErrorCode VecScatterSetType(VecScatter, VecScatterType);

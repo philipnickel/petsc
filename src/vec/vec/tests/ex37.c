@@ -387,6 +387,11 @@ int main(int argc, char **args)
         args: -vec_type kokkos
 
       test:
+        requires: occa
+        suffix: 4_occa
+        args: -vec_type occa
+
+      test:
         requires: hip
         suffix: 4_hip
         args: -vec_type hip
@@ -409,6 +414,11 @@ int main(int argc, char **args)
         requires: kokkos_kernels
         suffix: 5_kokkos
         args: -vec_type kokkos
+
+      test:
+        requires: occa
+        suffix: 5_occa
+        args: -vec_type occa
 
       test:
         requires: hip

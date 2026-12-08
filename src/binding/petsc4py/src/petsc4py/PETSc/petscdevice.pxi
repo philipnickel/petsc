@@ -20,6 +20,7 @@ cdef extern from * nogil:
         PETSC_DEVICE_CUDA
         PETSC_DEVICE_HIP
         PETSC_DEVICE_SYCL
+        PETSC_DEVICE_OCCA
 
     ctypedef enum PetscStreamType:
         PETSC_STREAM_DEFAULT

@@ -31,6 +31,7 @@ DeviceType = make_enum_class(
     ("CUDA"    , PETSC_DEVICE_CUDA),
     ("HIP"     , PETSC_DEVICE_HIP),
     ("SYCL"    , PETSC_DEVICE_SYCL),
+    ("OCCA"    , PETSC_DEVICE_OCCA),
     ("DEFAULT" , staticproperty(lambda *_, **__: PETSC_DEVICE_DEFAULT()))
   )
 )
