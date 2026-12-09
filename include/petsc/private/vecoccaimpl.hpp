@@ -64,8 +64,8 @@
   X(getsize, BASE) \
   X(getlocalsize, BASE) \
   X(restorearray, MEMORY) \
-  X(max, HOST_READ) \
-  X(min, HOST_READ) \
+  X(max, DEVICE) \
+  X(min, DEVICE) \
   X(setrandom, HOST_WRITE) \
   X(setoption, BASE) \
   X(setvaluesblocked, HOST_WRITE) \
@@ -91,7 +91,7 @@
   X(pointwisemin, HOST_WRITE) \
   X(getvalues, HOST_READ) \
   X(sqrt, BASE) \
-  X(abs, BASE) \
+  X(abs, DEVICE) \
   X(exp, BASE) \
   X(log, BASE) \
   X(shift, DEVICE) \
@@ -323,9 +323,16 @@ struct Impl {
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
-  // sum (or, for "max", the maximum) of the per-block partial results of a reduction kernel
+  // how Reduce() combines the per-block partial results of a reduction kernel
+  enum class Combine {
+    SUM,
+    MAX,
+    MIN
+  };
+
+  // the per-block partial results of a reduction kernel, combined; the kernel's own arguments follow n and nb
   template <typename... Args>
-  static PetscErrorCode Reduce(Vec v, const char *name, bool is_max, PetscReal *result, Args &&...args) noexcept
+  static PetscErrorCode Reduce(Vec v, const char *name, Combine combine, PetscReal *result, Args &&...args) noexcept
   {
     auto           *o = VecOccaCast<T>(v);
     const PetscInt  n = v->map->n;
@@ -348,7 +355,14 @@ struct Impl {
       PetscCallCXX(o->partial.copyTo(partial, nb));
       PetscCall(PetscLogGpuTimeEnd());
       PetscCall(PetscLogGpuToCpu(nb * sizeof(double)));
-      for (PetscInt b = 0; b < nb; ++b) r = is_max ? PetscMax(r, (PetscReal)partial[b]) : r + (PetscReal)partial[b];
+      r = (PetscReal)partial[0];
+      for (PetscInt b = 1; b < nb; ++b) {
+        const PetscReal p = (PetscReal)partial[b];
+
+        if (combine == Combine::SUM) r += p;
+        else if (combine == Combine::MAX) r = PetscMax(r, p);
+        else r = PetscMin(r, p);
+      }
     }
     *result = r;
     PetscFunctionReturn(PETSC_SUCCESS);
@@ -885,7 +899,7 @@ struct Impl {
     PetscFunctionBegin;
     PetscCall(DeviceRead(x, &xd));
     PetscCall(DeviceRead(y, &yd));
-    PetscCall(Reduce(x, "vecocca_dot", false, &r, xd, yd));
+    PetscCall(Reduce(x, "vecocca_dot", Combine::SUM, &r, xd, yd));
     *z = r;
     PetscCall(VecOccaLogFlops(PetscMax(2.0 * x->map->n - 1, 0.0)));
     PetscFunctionReturn(PETSC_SUCCESS);
@@ -898,14 +912,14 @@ struct Impl {
     PetscFunctionBegin;
     PetscCall(DeviceRead(x, &xd));
     if (type == NORM_2 || type == NORM_FROBENIUS) {
-      PetscCall(Reduce(x, "vecocca_norm2", false, z, xd));
+      PetscCall(Reduce(x, "vecocca_norm2", Combine::SUM, z, xd));
       *z = PetscSqrtReal(*z);
       PetscCall(VecOccaLogFlops(PetscMax(2.0 * x->map->n - 1, 0.0)));
     } else if (type == NORM_1) {
-      PetscCall(Reduce(x, "vecocca_norm1", false, z, xd));
+      PetscCall(Reduce(x, "vecocca_norm1", Combine::SUM, z, xd));
       PetscCall(VecOccaLogFlops(PetscMax(x->map->n - 1.0, 0.0)));
     } else if (type == NORM_INFINITY) {
-      PetscCall(Reduce(x, "vecocca_norminf", true, z, xd));
+      PetscCall(Reduce(x, "vecocca_norminf", Combine::MAX, z, xd));
     } else if (type == NORM_1_AND_2) {
       PetscCall(NormLocal(x, NORM_1, z));
       PetscCall(NormLocal(x, NORM_2, z + 1));
@@ -1016,7 +1030,7 @@ struct Impl {
 
     PetscFunctionBegin;
     PetscCall(DeviceRead(x, &xd));
-    PetscCall(Reduce(x, "vecocca_sum", false, &r, xd));
+    PetscCall(Reduce(x, "vecocca_sum", Combine::SUM, &r, xd));
     *z = r;
     PetscCall(VecOccaLogFlops(PetscMax(x->map->n - 1.0, 0.0)));
     PetscFunctionReturn(PETSC_SUCCESS);
@@ -1074,6 +1088,66 @@ struct Impl {
     PetscFunctionBegin;
     if (!AllOnDevice(x)) PetscCall(VECOCCA_HOST(reciprocal, true)(x));
     else PetscCall(Elementwise<true>(x, 0.0));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  static PetscErrorCode abs(Vec x) noexcept
+  {
+    ::occa::memory xd;
+    ::occa::kernel k;
+
+    PetscFunctionBegin;
+    if (!AllOnDevice(x)) {
+      PetscScalar *a;
+
+      PetscCall(VecGetArray(x, &a));
+      for (PetscInt i = 0; i < x->map->n; ++i) a[i] = PetscAbsScalar(a[i]);
+      PetscCall(VecRestoreArray(x, &a));
+    } else {
+      PetscCall(DeviceReadWrite(x, &xd));
+      PetscCall(Kernel("vecocca_abs", &k));
+      PetscCall(PetscLogGpuTimeBegin());
+      if (x->map->n) PetscCallCXX(k(x->map->n, xd));
+      PetscCall(PetscLogGpuTimeEnd());
+    }
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  // The local largest (or smallest) value and the first index that has it, -1 and the smallest (largest) real when empty, as VecMax_Seq()
+  template <bool is_max>
+  static PetscErrorCode MinMaxLocal(Vec x, PetscInt *idx, PetscReal *z) noexcept
+  {
+    const double   init = is_max ? -PETSC_MAX_REAL : PETSC_MAX_REAL;
+    ::occa::memory xd;
+    PetscReal      first;
+
+    PetscFunctionBegin;
+    *z = is_max ? PETSC_MIN_REAL : PETSC_MAX_REAL;
+    if (idx) *idx = -1;
+    if (x->map->n) {
+      PetscCall(DeviceRead(x, &xd));
+      PetscCall(Reduce(x, is_max ? "vecocca_max" : "vecocca_min", is_max ? Combine::MAX : Combine::MIN, z, init, xd));
+      if (idx) {
+        PetscCall(Reduce(x, "vecocca_indexof", Combine::MIN, &first, (T)*z, (double)x->map->n, xd));
+        *idx = (PetscInt)first;
+      }
+    }
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  static PetscErrorCode max(Vec x, PetscInt *idx, PetscReal *z) noexcept
+  {
+    PetscFunctionBegin;
+    if (!AllOnDevice(x)) PetscCall(VECOCCA_HOST(max, false)(x, idx, z));
+    else PetscCall(MinMaxLocal<true>(x, idx, z));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  static PetscErrorCode min(Vec x, PetscInt *idx, PetscReal *z) noexcept
+  {
+    PetscFunctionBegin;
+    if (!AllOnDevice(x)) PetscCall(VECOCCA_HOST(min, false)(x, idx, z));
+    else PetscCall(MinMaxLocal<false>(x, idx, z));
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 

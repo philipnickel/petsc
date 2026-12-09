@@ -195,6 +195,26 @@ PetscErrorCode ComputeMatrix(KSP ksp, Mat jac, Mat B, PetscCtx ctx)
       args: -ksp_monitor_short -da_grid_x 21 -da_grid_y 21 -da_grid_z 21 -pc_type mg -pc_mg_levels 3 -mg_levels_ksp_type richardson -mg_levels_ksp_max_it 1 -mg_levels_pc_type bjacobi
 
    test:
+      # # VECOCCA (double) only: no PETSc matrix applies to VECOCCASINGLE (float) vectors; tests/ex93 covers those
+      suffix: 2_occa
+      nsize: 4
+      requires: occa !complex
+      args: -ksp_monitor_short -da_grid_x 21 -da_grid_y 21 -da_grid_z 21 -pc_type mg -pc_mg_levels 3 -mg_levels_ksp_type richardson -mg_levels_ksp_max_it 1 -mg_levels_pc_type bjacobi -dm_vec_type occa
+      output_file: output/ex45_2.out
+
+   # PCMG with Chebyshev and Jacobi smoothers, eigenvalues estimated from the noisy right-hand side
+   testset:
+      nsize: 4
+      args: -ksp_type cg -ksp_monitor_short -da_grid_x 21 -da_grid_y 21 -da_grid_z 21 -pc_type mg -pc_mg_levels 3 -mg_levels_ksp_type chebyshev -mg_levels_ksp_max_it 3 -mg_levels_pc_type jacobi -mg_levels_ksp_chebyshev_esteig 0,0.05,0,1.2 -mg_levels_ksp_chebyshev_esteig_noisy
+      output_file: output/ex45_cheby_jacobi.out
+      test:
+        suffix: cheby_jacobi
+      test:
+        suffix: cheby_jacobi_occa
+        requires: occa !complex
+        args: -dm_vec_type occa
+
+   test:
       suffix: telescope
       nsize: 4
       args: -ksp_type fgmres -ksp_monitor_short -pc_type mg -mg_levels_ksp_type richardson -mg_levels_pc_type jacobi -pc_mg_levels 2 -da_grid_x 65 -da_grid_y 65 -da_grid_z 65 -mg_coarse_pc_type telescope -mg_coarse_pc_telescope_ignore_kspcomputeoperators -mg_coarse_pc_telescope_reduction_factor 4 -mg_coarse_telescope_pc_type mg -mg_coarse_telescope_pc_mg_galerkin pmat -mg_coarse_telescope_pc_mg_levels 3 -mg_coarse_telescope_mg_levels_ksp_type richardson -mg_coarse_telescope_mg_levels_pc_type jacobi -mg_levels_ksp_type richardson -mg_coarse_telescope_mg_levels_ksp_type richardson -ksp_rtol 1.0e-4

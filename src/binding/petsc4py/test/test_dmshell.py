@@ -258,5 +258,97 @@ class TestDMShell(unittest.TestCase):
         self.assertEqual(m, mat)
 
 
+    def _diagonal(self):
+        # the diagonal matrix diag(1, 2, ..., 10) on each process
+        mat = PETSc.Mat().createAIJ(((10, None), (10, None)), nnz=1, comm=self.COMM)
+        start, end = mat.getOwnershipRange()
+        for i in range(start, end):
+            mat.setValue(i, i, 1.0 + i - start)
+        mat.assemble()
+        return mat
+
+    def testCopyDMKSP(self):
+        calls = []
+
+        def operators(ksp, A, P):
+            calls.append(P.getSize())
+
+        mat = self._diagonal()
+        other = PETSc.DMShell().create(comm=self.COMM)
+        other.setMatrix(mat)
+        other.setGlobalVector(mat.createVecLeft())
+        self.dm.setKSPComputeOperators(operators)
+        self.dm.copyDMKSP(other)
+        self.dm.destroy()  # other keeps the callback alive
+        ksp = PETSc.KSP().create(comm=self.COMM)
+        ksp.setDM(other)
+        ksp.setUp()
+        self.assertEqual(calls, [mat.getSize()])
+        ksp.destroy()
+        other.destroy()
+        mat.destroy()
+
+    def testSetPrecisionTwin(self):
+        calls = []
+
+        def twin(dm, precision, tag):
+            calls.append((dm, precision, tag))
+
+        mat = self._diagonal()
+        self.dm.setPrecisionTwin(twin, args=('tag',))
+        ksp = PETSc.KSP().create(comm=self.COMM)
+        ksp.setOptionsPrefix('twin_')
+        ksp.setDM(self.dm)
+        ksp.setDMActive(PETSc.KSP.DMActive.ALL, False)
+        ksp.setOperators(mat)
+        ksp.getPC().setType(PETSc.PC.Type.JACOBI)
+        opts = PETSc.Options()
+        opts['twin_pc_precision'] = 'single'
+        try:
+            ksp.setFromOptions()
+            # the twin is None: the PC has no operator in single precision
+            with self.assertRaises(PETSc.Error):
+                ksp.setUp()
+        finally:
+            del opts['twin_pc_precision']
+        self.assertEqual(calls, [(self.dm, 'single', 'tag')])
+        self.dm.setPrecisionTwin(None)
+        ksp.destroy()
+        mat.destroy()
+
+    def testPrecisionTwinReturnsDM(self):
+        created = []
+
+        def create_matrix(dm):
+            created.append(dm)
+            return mat
+
+        def twin(dm, precision):
+            other = PETSc.DMShell().create(comm=dm.comm)
+            other.setCreateMatrix(create_matrix)
+            return other
+
+        mat = self._diagonal()
+        self.dm.setPrecisionTwin(twin)
+        ksp = PETSc.KSP().create(comm=self.COMM)
+        ksp.setOptionsPrefix('twin_')
+        ksp.setDM(self.dm)
+        ksp.setDMActive(PETSc.KSP.DMActive.ALL, False)
+        ksp.setOperators(mat)
+        ksp.getPC().setType(PETSc.PC.Type.JACOBI)
+        opts = PETSc.Options()
+        opts['twin_pc_precision'] = 'single'
+        try:
+            ksp.setFromOptions()
+            # the PC makes its operator with the twin DM, whose matrix is not in single precision
+            with self.assertRaises(PETSc.Error):
+                ksp.setUp()
+        finally:
+            del opts['twin_pc_precision']
+        self.assertEqual(len(created), 1)
+        self.assertNotEqual(created[0], self.dm)
+        ksp.destroy()
+        mat.destroy()
+
 if __name__ == '__main__':
     unittest.main()

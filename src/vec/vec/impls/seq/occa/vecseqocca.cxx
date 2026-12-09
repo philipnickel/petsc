@@ -19,7 +19,8 @@ namespace
 /*
   The kernels, in OKL. dfloat is the storage type, dscalar is PetscScalar, dint is PetscInt. A
   reduction kernel takes the length n and the number of blocks nb, and writes one partial result per
-  block, accumulated in double, which the host combines.
+  block, accumulated in double, which the host combines. VECOCCA_REDUCE(TERM, COMBINE, INIT) starts
+  every accumulator at INIT, the identity of COMBINE.
 
   The loops have two shapes, chosen by the device's memory (VecOccaGetKernel_Private()):
   - VECOCCA_CPU 0 (CUDA, HIP and other devices): BLOCK threads per block. Reductions stride over the
@@ -31,6 +32,7 @@ namespace
 const char *okl_source = R"OKL(
 #define VECOCCA_ADD(a, b) ((a) + (b))
 #define VECOCCA_MAX(a, b) ((a) > (b) ? (a) : (b))
+#define VECOCCA_MIN(a, b) ((a) < (b) ? (a) : (b))
 #if VECOCCA_CPU
 // independent accumulators of a reduction, enough to hide the latency of vector floating-point adds
 #define VECOCCA_LANES 16
@@ -40,13 +42,13 @@ const char *okl_source = R"OKL(
   for (dint vecocca_b = 0; vecocca_b < CHUNKS; ++vecocca_b; @outer) \
     for (dint vecocca_t = 0; vecocca_t < 1; ++vecocca_t; @inner) \
       for (dint i = VECOCCA_START(vecocca_b, CHUNKS), vecocca_end = VECOCCA_START(vecocca_b + 1, CHUNKS); i < vecocca_end; ++i)
-#define VECOCCA_REDUCE(TERM, COMBINE) \
+#define VECOCCA_REDUCE(TERM, COMBINE, INIT) \
   for (dint b = 0; b < nb; ++b; @outer) { \
     for (dint t = 0; t < 1; ++t; @inner) { \
       const dint end = VECOCCA_START(b + 1, nb); \
-      double     a[VECOCCA_LANES], r = 0; \
+      double     a[VECOCCA_LANES], r = (INIT); \
       dint       i = VECOCCA_START(b, nb); \
-      for (int k = 0; k < VECOCCA_LANES; ++k) a[k] = 0; \
+      for (int k = 0; k < VECOCCA_LANES; ++k) a[k] = (INIT); \
       for (; i + VECOCCA_LANES <= end; i += VECOCCA_LANES) \
         for (int k = 0; k < VECOCCA_LANES; ++k) a[k] = COMBINE(a[k], TERM(i + k)); \
       for (; i < end; ++i) r = COMBINE(r, TERM(i)); \
@@ -56,11 +58,11 @@ const char *okl_source = R"OKL(
   }
 #else
 #define VECOCCA_FOR(i) for (dint i = 0; i < n; ++i; @tile(BLOCK, @outer, @inner))
-#define VECOCCA_REDUCE(TERM, COMBINE) \
+#define VECOCCA_REDUCE(TERM, COMBINE, INIT) \
   for (dint b = 0; b < nb; ++b; @outer) { \
     @shared double s[BLOCK]; \
     for (dint t = 0; t < BLOCK; ++t; @inner) { \
-      double acc = 0; \
+      double acc = (INIT); \
       for (dint i = b * BLOCK + t; i < n; i += nb * BLOCK) acc = COMBINE(acc, TERM(i)); \
       s[t] = acc; \
     } \
@@ -121,6 +123,9 @@ const char *okl_source = R"OKL(
 @kernel void vecocca_narrow(const dint n, const dscalar *x, dfloat *y) {
   VECOCCA_FOR(i) y[i] = (dfloat)x[i];
 }
+@kernel void vecocca_abs(const dint n, dfloat *x) {
+  VECOCCA_FOR(i) x[i] = (x[i] < 0) ? -x[i] : x[i];
+}
 @kernel void vecocca_pointwisedivide(const dint n, const dfloat *x, const dfloat *y, dfloat *w) {
   VECOCCA_FOR(i) w[i] = (y[i] == 0) ? 0 : x[i] / y[i];
 }
@@ -130,19 +135,30 @@ const char *okl_source = R"OKL(
 #define VECOCCA_ABS(i) ((double)(x[i] < 0 ? -x[i] : x[i]))
 #define VECOCCA_SQUARE(i) ((double)x[i] * (double)x[i])
 @kernel void vecocca_dot(const dint n, const dint nb, const dfloat *x, const dfloat *y, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_DOT, VECOCCA_ADD)
+  VECOCCA_REDUCE(VECOCCA_DOT, VECOCCA_ADD, 0)
 }
 @kernel void vecocca_sum(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_VALUE, VECOCCA_ADD)
+  VECOCCA_REDUCE(VECOCCA_VALUE, VECOCCA_ADD, 0)
 }
 @kernel void vecocca_norm1(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_ABS, VECOCCA_ADD)
+  VECOCCA_REDUCE(VECOCCA_ABS, VECOCCA_ADD, 0)
 }
 @kernel void vecocca_norm2(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_SQUARE, VECOCCA_ADD)
+  VECOCCA_REDUCE(VECOCCA_SQUARE, VECOCCA_ADD, 0)
 }
 @kernel void vecocca_norminf(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_ABS, VECOCCA_MAX)
+  VECOCCA_REDUCE(VECOCCA_ABS, VECOCCA_MAX, 0)
+}
+// the largest and smallest value, from init (the smallest and largest real), and the first index with value (none, n, if there is none)
+@kernel void vecocca_max(const dint n, const dint nb, const double init, const dfloat *x, double *partial) {
+  VECOCCA_REDUCE(VECOCCA_VALUE, VECOCCA_MAX, init)
+}
+@kernel void vecocca_min(const dint n, const dint nb, const double init, const dfloat *x, double *partial) {
+  VECOCCA_REDUCE(VECOCCA_VALUE, VECOCCA_MIN, init)
+}
+#define VECOCCA_INDEX_OF(i) (x[i] == value ? i : none)
+@kernel void vecocca_indexof(const dint n, const dint nb, const dfloat value, const double none, const dfloat *x, double *partial) {
+  VECOCCA_REDUCE(VECOCCA_INDEX_OF, VECOCCA_MIN, none)
 }
 )OKL";
 

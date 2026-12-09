@@ -50,6 +50,26 @@ struct ImplMPI : Impl<T> {
     else PetscCall(VecNorm_MPI_Default(x, type, z, base::NormLocal));
     PetscFunctionReturn(PETSC_SUCCESS);
   }
+
+  static PetscErrorCode max(Vec x, PetscInt *idx, PetscReal *z) noexcept
+  {
+    const MPI_Op ops[] = {MPIU_MAXLOC, MPIU_MAX};
+
+    PetscFunctionBegin;
+    if (!base::AllOnDevice(x)) PetscCall(base::template Host<decltype(&_VecOps::max), &_VecOps::max, false>::Apply(x, idx, z));
+    else PetscCall(VecMinMax_MPI_Default(x, idx, z, base::template MinMaxLocal<true>, ops));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  static PetscErrorCode min(Vec x, PetscInt *idx, PetscReal *z) noexcept
+  {
+    const MPI_Op ops[] = {MPIU_MINLOC, MPIU_MIN};
+
+    PetscFunctionBegin;
+    if (!base::AllOnDevice(x)) PetscCall(base::template Host<decltype(&_VecOps::min), &_VecOps::min, false>::Apply(x, idx, z));
+    else PetscCall(VecMinMax_MPI_Default(x, idx, z, base::template MinMaxLocal<false>, ops));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
 };
 
 } // namespace

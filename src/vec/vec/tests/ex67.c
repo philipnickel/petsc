@@ -27,10 +27,10 @@ static PetscErrorCode Difference(Vec x, Vec wide, const PetscScalar a[], PetscRe
 int main(int argc, char **argv)
 {
   Vec            x, y, w, z, xs, ys, ws, zs, v[2];
-  PetscInt       n = 1000, lo, hi;
+  PetscInt       n = 1000, lo, hi, imax, imaxs, imin, imins;
   PetscScalar    dot, dots, sum, sums, mdots[2], alpha[2] = {0.5, -0.25};
   PetscScalar   *a;
-  PetscReal      norm, norms, d, tol = 1e-5; // a few roundings of float
+  PetscReal      norm, norms, d, tol = 1e-5, vmax, vmaxs, vmin, vmins; // tol: a few roundings of float
   PetscPrecision precision;
   VecType        type;
   PetscBool      single;
@@ -124,6 +124,16 @@ int main(int argc, char **argv)
   PetscCall(VecNorm(ws, NORM_INFINITY, &norms));
   PetscCall(VecNorm(w, NORM_INFINITY, &norm));
   PetscCall(PetscPrintf(PETSC_COMM_WORLD, "max-norm: %s\n", norm == norms ? "yes" : "no"));
+  PetscCall(VecMax(w, &imax, &vmax));
+  PetscCall(VecMax(ws, &imaxs, &vmaxs));
+  PetscCall(VecMin(w, &imin, &vmin));
+  PetscCall(VecMin(ws, &imins, &vmins));
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "max and min with their index: %s\n", vmax == vmaxs && imax == imaxs && vmin == vmins && imin == imins ? "yes" : "no"));
+  PetscCall(VecAbs(w));
+  PetscCall(VecAbs(ws));
+  PetscCall(VecMin(w, NULL, &vmin));
+  PetscCall(VecMin(ws, NULL, &vmins));
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "abs: %s\n", vmin == vmins && vmin >= 0.0 ? "yes" : "no"));
   PetscCall(VecCopy(ws, zs));
   PetscCall(VecSet(ws, 0.0));
   PetscCall(VecNorm(ws, NORM_2, &norms));

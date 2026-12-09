@@ -215,6 +215,13 @@ int main(int argc, char **args)
       requires: kokkos_kernels
 
     test:
+      # # VECOCCA (double) only: no PETSc matrix applies to VECOCCASINGLE (float) vectors; tests/ex93 covers those
+      suffix: 2_occa
+      nsize: 2
+      args: -pc_type jacobi -ksp_monitor_short -m 5 -ksp_gmres_cgs_refinement_type refine_always -vec_type occa
+      output_file: output/ex3_2.out
+      requires: occa !complex
+    test:
       suffix: nocheby
       args: -ksp_est_view
 

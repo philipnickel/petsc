@@ -314,5 +314,11 @@ int main(int argc, char **args)
         nsize: {{1 2}separate output}
         requires: kokkos_kernels
         args: -mat_type aijkokkos
+      test:
+        # VECOCCA (double) only: no PETSc matrix applies to VECOCCASINGLE (float) vectors; tests/ex93 covers those
+        suffix: gamg_occa
+        nsize: {{1 2}separate output}
+        requires: occa !complex
+        args: -mat_vec_type occa
 
 TEST*/
