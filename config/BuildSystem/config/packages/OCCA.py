@@ -41,7 +41,16 @@ class Configure(config.package.CMakePackage):
     args = config.package.CMakePackage.formCMakeConfigureArgs(self)
     args.append('-DOCCA_ENABLE_OPENMP=' + ('ON' if self.openmp.found else 'OFF'))
     # Metal on macOS: its kernels are compiled at run time with xcrun metal
-    args.append('-DOCCA_ENABLE_METAL=' + ('ON' if config.setCompilers.Configure.isDarwin(self.log) else 'OFF'))
+    darwin = config.setCompilers.Configure.isDarwin(self.log)
+    args.append('-DOCCA_ENABLE_METAL=' + ('ON' if darwin else 'OFF'))
+    if darwin:
+      # OCCA's FindMETAL passes the framework paths as one bad -F flag and links only AppKit
+      frameworks = '-framework Metal -framework CoreServices -framework Foundation'
+      for flags in ['CMAKE_EXE_LINKER_FLAGS', 'CMAKE_SHARED_LINKER_FLAGS']:
+        prefix = '-D'+flags+':STRING="'
+        found = [i for i, a in enumerate(args) if a.startswith(prefix)]
+        if found: args[found[0]] = args[found[0]][:-1]+' '+frameworks+'"'
+        else: args.append(prefix+frameworks+'"')
     for backend in ['CUDA','HIP','OPENCL','DPCPP','FORTRAN']:
       args.append('-DOCCA_ENABLE_'+backend+'=OFF')
     args.append('-DOCCA_ENABLE_TESTS=OFF')
