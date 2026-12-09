@@ -1,0 +1,79 @@
+# SLEPc built against this checkout's PETSc (../petsc): conda-forge's recipe (slepc-feedstock
+# f8d6e6f, 3.25.2 build 0) cut to the variant jitsem uses: real numbers, MPICH, no CUDA. Built here
+# and not taken from conda-forge because the OCCA device package changes the layout of PETSc's
+# private Vec and Mat structs, which SLEPc's compiled code reads.
+#
+# What differs from the feedstock: the build string says `jitsem`, the host PETSc is ours
+# (`real_jitsem_*`, from ../petsc), and mpicc calls the workspace's compilers (build.sh).
+context:
+  version: "3.25.2"
+  sha256: 65795612fd50efd77d151bb884b0075429fe12c532963e38081988a5ed6efbd5
+  # The number as published is the CI run's (`pixi publish --build-number`).
+  build: 0
+  version_xy: ${{ (version | split('.'))[:2] | join('.') }}
+
+package:
+  name: slepc
+  version: ${{ version }}
+
+source:
+  url: https://slepc.upv.es/download/distrib/slepc-${{ version }}.tar.gz
+  sha256: ${{ sha256 }}
+
+build:
+  number: ${{ build }}
+  string: real_jitsem_h${{ hash }}_${{ build }}
+  skip: win
+  script: build.sh
+
+requirements:
+  build:
+    - ${{ compiler('c') }}
+    - ${{ stdlib('c') }}
+    - ${{ compiler('cxx') }}
+    - ${{ compiler('fortran') }}
+    - make
+    - python 3.12.*
+    - gnuconfig
+  host:
+    - libblas
+    - liblapack
+    - mpich 5.0.*
+    # Ours (../petsc), by name: pixi.toml says where it comes from.
+    - petsc ${{ version_xy }}.* real_jitsem_*
+    - scalapack
+  run_exports:
+    weak:
+      - ${{ pin_subpackage('slepc', upper_bound='x.x') }}
+      - slepc * real_jitsem_*
+
+tests:
+  - package_contents:
+      lib:
+        - slepc
+      include:
+        - slepc.h
+        - slepc.mod
+  - files:
+      recipe:
+        - run_test.sh
+        - tests/
+    requirements:
+      run:
+        - ${{ stdlib('c') }}
+        - ${{ compiler('c') }}
+        - ${{ compiler('cxx') }}
+        - ${{ compiler('fortran') }}
+        - make
+        - pkg-config
+    script:
+      - export MPICH_CC=$CC MPICH_CXX=$CXX MPICH_FC=$FC
+      - bash run_test.sh
+
+about:
+  summary: "SLEPc built against the PETSc of github.com/philipnickel/petsc (real, MPICH)"
+  license: BSD-2-Clause
+  license_file: LICENSE.md
+  homepage: http://slepc.upv.es/
+  repository: https://gitlab.com/slepc/slepc
+  documentation: https://slepc.upv.es/release/documentation/

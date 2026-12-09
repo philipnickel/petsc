@@ -1,0 +1,60 @@
+# The jitsem fork's packages: PETSc and petsc4py from this checkout, and SLEPc and slepc4py built
+# against them (recipes/). `pixi publish` builds every package here in dependency order;
+# .github/workflows/publish.yml uploads them to https://prefix.dev/philipnickel/jitsem-stack, which
+# JitSEM installs them from. This workspace is for the packages only: PETSc development itself
+# goes on with ./configure and make, as upstream's.
+#
+#   pixi publish --target-dir output     # build all four into ./output, upload nothing
+#   pixi install && pixi run test        # build them, install them here, run the Python suites
+[workspace]
+name = "petsc-jitsem"
+# jitsem-stack first: it supplies OCCA, which conda-forge lacks.
+channels = ["https://prefix.dev/philipnickel/jitsem-stack", "conda-forge"]
+# The platforms published, as JitSEM solves for them: linux-64 is x86_64_v3 and osx-arm64 macOS
+# 15.0 or newer.
+platforms = [{ subdir = "osx-arm64", macos = "15.0" }, { subdir = "linux-64", archspec = "x86_64_v3" }]
+preview = ["pixi-build"]
+requires-pixi = ">=0.86.0"
+
+# One compiler family on every platform, the same as JitSEM's and the rest of jitsem-stack's: the
+# packages are linked into each other.
+[workspace.target.linux-64.build-variants]
+c_compiler = ["clang"]
+c_compiler_version = ["21"]
+cxx_compiler = ["clangxx"]
+cxx_compiler_version = ["21"]
+# The C library floor the packages compile against.
+c_stdlib = ["sysroot"]
+c_stdlib_version = ["2.28"]
+
+[workspace.target.osx-arm64.build-variants]
+c_compiler = ["clang"]
+c_compiler_version = ["21"]
+cxx_compiler = ["clangxx"]
+cxx_compiler_version = ["21"]
+c_stdlib = ["macosx_deployment_target"]
+c_stdlib_version = ["11.0"]
+
+# The four packages, built from the recipes, and what their test suites need.
+[dependencies]
+petsc = { path = "recipes/petsc" }
+petsc4py = { path = "recipes/petsc4py" }
+slepc = { path = "recipes/slepc" }
+slepc4py = { path = "recipes/slepc4py" }
+python = "3.13.*"
+mpich = "5.0.*"
+numpy = ">=2"
+
+[activation.env]
+# OCCA's runtime compiler finds the installed headers through OCCA_DIR.
+OCCA_DIR = "${OCCA_DIR:-$CONDA_PREFIX}"
+
+# On macOS MPICH's libfabric otherwise picks the sockets provider, whose progress threads
+# busy-poll.
+[target.osx-arm64.activation.env]
+FI_PROVIDER = "udp"
+
+[tasks]
+test-petsc4py = { cmd = "python -m unittest -q && mpiexec -n 2 python -m unittest -q", cwd = "src/binding/petsc4py/test", description = "Run petsc4py's tests against the installed packages" }
+test-slepc4py = { cmd = "python -c 'import slepc4py; slepc4py.init(); from slepc4py import SLEPc; print(SLEPc.Sys.getVersion())'", description = "Check that slepc4py loads on the installed PETSc" }
+test = { depends-on = ["test-petsc4py", "test-slepc4py"], description = "Run the Python checks against the installed packages" }

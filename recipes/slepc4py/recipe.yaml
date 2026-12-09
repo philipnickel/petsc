@@ -1,0 +1,85 @@
+# slepc4py against this checkout's petsc4py and SLEPc (../petsc4py, ../slepc): conda-forge's
+# recipe (slepc4py-feedstock 8f0c9e2, 3.25.2 build 0) cut to the variant jitsem uses: real
+# numbers, MPICH, host device, one abi3 package for Python 3.11 and newer, as ../petsc4py.
+context:
+  name: slepc4py
+  version: "3.25.2"
+  build: 0
+  version_xy: ${{ (version | split('.'))[:2] | join('.') }}
+  python_min: "3.11"
+
+package:
+  name: ${{ name }}
+  version: ${{ version }}
+
+source:
+  url: https://pypi.org/packages/source/${{ name[0] }}/${{ name }}/${{ name }}-${{ version }}.tar.gz
+  sha256: 28b750aade266d171a23b0ef2e471f24caa65ef69fba5d12147a916e35f5051e
+
+build:
+  number: ${{ build }}
+  string: jitsem_h${{ hash }}_${{ build }}
+  skip: win
+  python:
+    version_independent: true
+  script:
+    content:
+      - ${{ PYTHON }} conf/cythonize.py
+      - ${{ PYTHON }} -m pip -v install --no-deps --no-build-isolation .
+    env:
+      PETSC_DIR: "$PREFIX"
+      SLEPC_DIR: "$PREFIX"
+      SLEPC4PY_BUILD_PYSABI: cp311
+
+requirements:
+  build:
+    - ${{ compiler("c") }}
+    - ${{ stdlib("c") }}
+  host:
+    - python ${{ python_min }}.*
+    - python-abi3
+    - cython >=3
+    - pip
+    - setuptools
+    - numpy >=2
+    - mpich 5.0.*
+    # Ours (../slepc, ../petsc4py), by name: pixi.toml says where they come from.
+    - slepc ${{ version_xy }}.* real_jitsem_*
+    - petsc4py ${{ version_xy }}.* jitsem_*
+  run:
+    - python >=${{ python_min }}
+    - petsc4py ${{ version_xy }}.* jitsem_*
+  run_constraints:
+    - mpi4py >=3.0.1
+  # abi3: python-abi3's python_abi pin for python_min would make the package uninstallable with
+  # any other Python.
+  ignore_run_exports:
+    by_name:
+      - python_abi
+
+tests:
+  - python:
+      imports:
+        - slepc4py
+        - slepc4py.SLEPc
+      pip_check: true
+      python_version:
+        - ${{ python_min }}.*
+        - "*"
+  - files:
+      recipe:
+        - run_test.sh
+      source:
+        - test/
+    requirements:
+      run:
+        # The Python petsc4py's tests use (../petsc4py/recipe.yaml).
+        - python 3.13.*
+    script:
+      - bash run_test.sh
+
+about:
+  summary: Python bindings for SLEPc, against the PETSc of github.com/philipnickel/petsc
+  license: BSD-2-Clause
+  license_file: LICENSE.rst
+  homepage: https://slepc.upv.es/release/slepc4py/

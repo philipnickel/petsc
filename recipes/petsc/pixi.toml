@@ -1,0 +1,8 @@
+# PETSc from this checkout, built with conda-forge's configuration (recipe.yaml).
+[package]
+name = "petsc"
+version = "3.25.6"
+publish = true
+
+[package.build]
+backend = { name = "pixi-build-rattler-build", version = "*" }

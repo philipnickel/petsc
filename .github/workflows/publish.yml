@@ -1,0 +1,74 @@
+name: Publish to jitsem-stack
+
+# Builds PETSc, petsc4py, SLEPc and slepc4py from this branch (pixi.toml, recipes/) on every
+# platform JitSEM uses, runs the recipes' tests, and on the jitsem branch uploads the packages to
+# https://prefix.dev/philipnickel/jitsem-stack, where JitSEM installs them from. A pull request into
+# jitsem builds and tests the same way and uploads nothing.
+#
+# Authentication is a short-lived OIDC token (prefix.dev trusted publishing), not a secret: the
+# channel's Trusted Publishers names this repository and this workflow file (publish.yml), so the
+# file keeps its name. prefix.dev does not check the branch; the `publish` condition below does.
+
+on:
+  push:
+    branches: [jitsem]
+  pull_request:
+    branches: [jitsem]
+  workflow_dispatch:
+
+concurrency:
+  group: publish-${{ github.ref }}
+  # A newer commit on a pull request replaces the build of the older one; uploads from jitsem
+  # run to the end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  STACK_CHANNEL: https://prefix.dev/philipnickel/jitsem-stack
+  # Upload only from this repository's jitsem branch, whatever started the run.
+  PUBLISH: ${{ github.repository == 'philipnickel/petsc' && github.ref == 'refs/heads/jitsem' && github.event_name != 'pull_request' }}
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-64
+            runner: ubuntu-latest
+          - platform: osx-arm64
+            runner: macos-15
+    # `pixi publish` builds for the machine it runs on, so the platform is the runner.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      # The OIDC token prefix.dev exchanges for an upload credential.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.86.0
+          # Nothing to install: the job builds packages, not an environment.
+          run-install: false
+          auth-host: prefix.dev
+          auth-workload-identity: ${{ env.PUBLISH }}
+
+      # The build number is this run's, so every upload is a new build and nothing is raised by
+      # hand. The packages build in dependency order: petsc, then petsc4py and slepc, then
+      # slepc4py.
+      - name: What would be published
+        run: pixi publish --dry-run --target-dir output --build-number "${{ github.run_number }}"
+
+      - name: Build and test
+        if: env.PUBLISH != 'true'
+        run: pixi publish --target-dir output --build-number "${{ github.run_number }}"
+
+      - name: Build, test and upload
+        if: env.PUBLISH == 'true'
+        run: pixi publish --target-channel "$STACK_CHANNEL" --build-number "${{ github.run_number }}"

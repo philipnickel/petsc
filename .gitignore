@@ -199,3 +199,7 @@ branch-review-raw.diff
 mr-*-raw.diff
 mr-*-meta.json
 mr-*-diff.txt
+
+# pixi workspace (pixi.toml): environments and local package builds
+.pixi/
+/output/

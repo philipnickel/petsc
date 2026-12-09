@@ -1,0 +1,98 @@
+# petsc4py from this checkout (src/binding/petsc4py), the same commit as ../petsc, so a Vec type
+# added in C is reachable from Python in the same build. conda-forge's recipe (petsc4py-feedstock),
+# cut to the variant jitsem uses: real numbers, MPICH, host device, one abi3 package for Python 3.11
+# and newer (conda-forge's `np2py311` build).
+#
+# The source is a checkout, not the PyPI sdist, so the Cython sources are compiled here
+# (conf/cythonize.py), as conda-forge does too.
+context:
+  version: 3.25.6
+  version_xy: ${{ (version | split('.'))[:2] | join('.') }}
+  python_min: "3.11"
+  build: 0
+
+package:
+  name: petsc4py
+  version: ${{ version }}
+
+source:
+  # This checkout. Not by .gitignore, which names files git tracks anyway (`valgrind*` matches
+  # include/petsc/private/valgrind/), but without git's data, pixi's and the in-tree builds.
+  path: ../..
+  use_gitignore: false
+  filter:
+    exclude:
+      - .git/**
+      - .pixi/**
+      - output/**
+      - arch-*/**
+
+build:
+  number: ${{ build }}
+  string: jitsem_h${{ hash }}_${{ build }}
+  skip: win
+  python:
+    version_independent: true
+  script:
+    content:
+      - cd src/binding/petsc4py
+      - ${{ PYTHON }} conf/cythonize.py
+      - ${{ PYTHON }} -m pip -v install --no-deps --no-build-isolation .
+    env:
+      PETSC_DIR: $PREFIX
+      PETSC4PY_BUILD_PYSABI: cp311
+
+requirements:
+  build:
+    - ${{ compiler('c') }}
+    - ${{ stdlib('c') }}
+    - ${{ compiler('fortran') }}
+  host:
+    - python ${{ python_min }}.*
+    - python-abi3
+    - cython >=3
+    - pip
+    - setuptools
+    - numpy >=2
+    - mpich 5.0.*
+    # Ours (../petsc), by name: pixi.toml says where it comes from.
+    - petsc ${{ version_xy }}.* real_jitsem_*
+  run:
+    - python >=${{ python_min }}
+  run_constraints:
+    - mpi4py >=3.0.1
+  # abi3: python-abi3's python_abi pin for python_min would make the package uninstallable with
+  # any other Python.
+  ignore_run_exports:
+    by_name:
+      - python_abi
+
+tests:
+  - python:
+      imports:
+        - petsc4py
+        - petsc4py.PETSc
+      pip_check: true
+      python_version:
+        - ${{ python_min }}.*
+        - "*"
+  - files:
+      source:
+        - src/binding/petsc4py/test/
+    requirements:
+      run:
+        # The default environment's Python. On 3.15 the setUp of test_mat_py's Python matrices
+        # fails, a reference count of 2 where it expects 3 (49 tests, 2026-12-08).
+        - python 3.13.*
+        - numpy
+    script:
+      - cd src/binding/petsc4py/test
+      - python -m unittest -q
+      - mpiexec -n 2 python -m unittest -q
+
+about:
+  summary: "petsc4py from github.com/philipnickel/petsc, as conda-forge builds it"
+  license: BSD-2-Clause
+  license_file: src/binding/petsc4py/LICENSE.rst
+  homepage: https://petsc.org/release/petsc4py/
+  repository: https://github.com/philipnickel/petsc

@@ -1,0 +1,12 @@
+# petsc4py from this checkout, at the same commit as ../petsc (recipe.yaml).
+[package]
+name = "petsc4py"
+version = "3.25.6"
+publish = true
+
+[package.build]
+backend = { name = "pixi-build-rattler-build", version = "*" }
+
+# The host's PETSc is ours (../petsc), not conda-forge's: its headers declare PETSC_DEVICE_OCCA.
+[package.host-dependencies]
+petsc = { path = "../petsc" }
