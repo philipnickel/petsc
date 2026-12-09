@@ -307,7 +307,10 @@ PetscErrorCode Kernel(const char *name, ::occa::kernel *k)
   if (it == kernels->end()) {
     ::occa::json props;
     std::string  mode;
+    PetscBool    has_double;
 
+    PetscCall(VecOccaHasDouble_Private(&has_double));
+    PetscCallCXX(props["defines/DF_NO_DOUBLE"] = has_double ? 0 : 1);
     PetscCallCXX(props["defines/dint"] = sizeof(PetscInt) == 8 ? "long long" : "int");
     PetscCallCXX(props["defines/BLOCK"] = Impl<PetscScalar>::block);
     PetscCallCXX(props["defines/VECOCCA_CPU"] = chunks > 0 ? 1 : 0);
@@ -322,10 +325,9 @@ PetscErrorCode Kernel(const char *name, ::occa::kernel *k)
       PetscCallCXX(props["compiler_flags"] = flags + " -march=native -ffp-contract=off -fno-fast-math");
       PetscCallCXX(props["defines/DF_FMA"] = "__builtin_fmaf");
     } else if (mode == "Metal") {
-      // Metal compiles with fast math by default, which may reassociate TwoSum away; it has no double
+      // Metal compiles with fast math by default, which may reassociate TwoSum away
       PetscCallCXX(props["compiler_flags"] = "-O3 -fno-fast-math");
       PetscCallCXX(props["defines/DF_FMA"] = "fma");
-      PetscCallCXX(props["defines/DF_NO_DOUBLE"] = 1);
     }
     PetscCall(PetscInfo(NULL, "Building the VECSEQOCCADF kernel %s\n", name));
     PetscCallCXX(it = kernels->emplace(name, dev->buildKernelFromString(okl_source, name, props)).first);
@@ -676,12 +678,14 @@ PetscErrorCode VecCopyCast_SeqOccaDF(Vec x, Vec y)
   const PetscInt     n = x->map->n;
   ::occa::memory     dd, sd;
   std::vector<float> values;
+  PetscBool          has_double;
 
   PetscFunctionBegin;
+  PetscCall(VecOccaHasDouble_Private(&has_double));
   if (IsDF(x)) {
     PetscCheck(y->precision == PETSC_SCALAR_PRECISION, PetscObjectComm((PetscObject)x), PETSC_ERR_SUP, "A vector of type %s is cast to one in %s precision only", ((PetscObject)x)->type_name, PetscPrecisionTypes[PETSC_SCALAR_PRECISION]);
     PetscCall(Memory(x, &dd));
-    if (Impl<PetscScalar>::AllOnDevice(y)) {
+    if (has_double && Impl<PetscScalar>::AllOnDevice(y)) {
       PetscCall(Impl<PetscScalar>::DeviceWrite(y, &sd));
       PetscCall(Launch(x, "dfocca_widen", 1, dd, sd));
     } else {
@@ -699,7 +703,7 @@ PetscErrorCode VecCopyCast_SeqOccaDF(Vec x, Vec y)
   } else {
     PetscCheck(IsDF(y) && x->precision == PETSC_SCALAR_PRECISION, PetscObjectComm((PetscObject)x), PETSC_ERR_SUP, "A vector of type %s is cast to one of type %s", ((PetscObject)x)->type_name, ((PetscObject)y)->type_name);
     PetscCall(Memory(y, &dd));
-    if (Impl<PetscScalar>::AllOnDevice(x)) {
+    if (has_double && Impl<PetscScalar>::AllOnDevice(x)) {
       PetscCall(Impl<PetscScalar>::DeviceRead(x, &sd));
       PetscCall(Launch(y, "dfocca_narrow", 1, sd, dd));
     } else {
