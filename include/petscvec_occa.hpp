@@ -14,4 +14,6 @@ PETSC_EXTERN PetscErrorCode VecOccaGetMemoryRead(Vec, occa::memory *);
 PETSC_EXTERN PetscErrorCode VecOccaRestoreMemoryRead(Vec, occa::memory *);
 PETSC_EXTERN PetscErrorCode VecOccaGetMemoryWrite(Vec, occa::memory *);
 PETSC_EXTERN PetscErrorCode VecOccaRestoreMemoryWrite(Vec, occa::memory *);
+PETSC_EXTERN PetscErrorCode VecOccaSetPadding(Vec, PetscInt);
+PETSC_EXTERN PetscErrorCode VecOccaGetPadding(Vec, PetscInt *);
 #endif

@@ -168,6 +168,7 @@ template <typename T>
 struct Vec_Occa {
   ::occa::memory d;                                   // device copy of the local values
   ::occa::memory partial;                             // per-block partial results of reductions, in double
+  PetscInt       padding                   = 0;       // entries of d past the local values, the caller's (VecOccaSetPadding())
   struct _VecOps host_ops                  = {};      // the VECSEQ/VECMPI operations, for the host path
   PetscErrorCode (*setops)(Vec, PetscBool) = nullptr; // fills v->ops for the device or the host
 };
@@ -222,13 +223,31 @@ struct Impl {
   static PetscErrorCode DeviceAllocate(Vec v) noexcept
   {
     auto           *o = VecOccaCast<T>(v);
-    std::size_t     n = static_cast<std::size_t>(PetscMax(v->map->n, 1));
+    std::size_t     n = static_cast<std::size_t>(PetscMax(v->map->n + o->padding, 1));
     ::occa::device *dev;
 
     PetscFunctionBegin;
     if (o->d.isInitialized() && o->d.length() >= n) PetscFunctionReturn(PETSC_SUCCESS);
     PetscCall(VecOccaGetDevice_Private(&dev));
     PetscCallCXX(o->d = dev->malloc<T>(n));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  // device memory for the local values and `padding` entries past them; values on the device are kept
+  static PetscErrorCode SetPadding(Vec v, PetscInt padding) noexcept
+  {
+    auto *o = VecOccaCast<T>(v);
+
+    PetscFunctionBegin;
+    if (o->d.isInitialized() && o->d.length() < static_cast<std::size_t>(v->map->n + padding)) {
+      ::occa::memory old = o->d;
+
+      o->d       = ::occa::memory();
+      o->padding = padding;
+      PetscCall(DeviceAllocate(v));
+      if (v->map->n && (v->offloadmask == PETSC_OFFLOAD_GPU || v->offloadmask == PETSC_OFFLOAD_BOTH)) PetscCallCXX(o->d.copyFrom(old, v->map->n));
+    }
+    o->padding = padding;
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
@@ -450,6 +469,8 @@ struct Impl {
     (*y)->stash.ignorenegidx = v->stash.ignorenegidx;
     (*y)->stash.bs           = v->stash.bs;
     (*y)->bstash.bs          = v->bstash.bs;
+
+    VecOccaCast<T>(*y)->padding = VecOccaCast<T>(v)->padding;
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
