@@ -157,6 +157,56 @@ static PetscErrorCode PCJacobiGetDiagonal_Jacobi(PC pc, Vec diag, Vec diagsqrt)
 }
 
 /*
+  Replaces the zero entries of diag by 1. Whether there is one is found by reductions (VecMin() and
+  VecMax(), and VecAbs() of a copy when the signs differ), which a vector with its values on a device
+  runs there; the values reach the host only when there is a zero. A vector that stores them in a
+  precision other than PetscScalar's goes through a standard vector and VecCopyCast() then.
+*/
+static PetscErrorCode PCJacobiFixZeroDiagonal_Private(Vec diag, PetscBool *zeroflag)
+{
+  PetscScalar   *x;
+  PetscReal      min, max;
+  PetscInt       n, N;
+  PetscPrecision precision;
+  Vec            w;
+
+  PetscFunctionBegin;
+  PetscCall(VecMin(diag, NULL, &min));
+  PetscCall(VecMax(diag, NULL, &max));
+  if (min < 0.0 && max > 0.0) {
+    PetscCall(VecDuplicate(diag, &w));
+    PetscCall(VecCopy(diag, w));
+    PetscCall(VecAbs(w));
+    PetscCall(VecMin(w, NULL, &min));
+    PetscCall(VecDestroy(&w));
+  }
+  if (min != 0.0 && max != 0.0) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(VecGetPrecision(diag, &precision));
+  PetscCall(VecGetLocalSize(diag, &n));
+  PetscCall(VecGetSize(diag, &N));
+  w = diag;
+  if (precision != PETSC_SCALAR_PRECISION) {
+    PetscCall(VecCreate(PetscObjectComm((PetscObject)diag), &w));
+    PetscCall(VecSetSizes(w, n, N));
+    PetscCall(VecSetType(w, VECSTANDARD));
+    PetscCall(VecCopyCast(diag, w));
+  }
+  PetscCall(VecGetArray(w, &x));
+  for (PetscInt i = 0; i < n; i++) {
+    if (x[i] == 0.0) {
+      x[i]      = 1.0;
+      *zeroflag = PETSC_TRUE;
+    }
+  }
+  PetscCall(VecRestoreArray(w, &x));
+  if (w != diag) {
+    PetscCall(VecCopyCast(w, diag));
+    PetscCall(VecDestroy(&w));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
    PCSetUp_Jacobi - Prepares for the use of the Jacobi preconditioner
                     by setting data structures and options.
 
@@ -252,18 +302,7 @@ static PetscErrorCode PCSetUp_Jacobi(PC pc)
     PetscCall(VecReciprocal(diag));
     if (jac->useabs) PetscCall(VecAbs(diag));
     PetscCall(MatIsSPDKnown(pc->pmat, &isset, &isspd));
-    if (jac->fixdiag && (!isset || !isspd)) {
-      PetscScalar *x;
-      PetscCall(VecGetLocalSize(diag, &n));
-      PetscCall(VecGetArray(diag, &x));
-      for (i = 0; i < n; i++) {
-        if (x[i] == 0.0) {
-          x[i]     = 1.0;
-          zeroflag = PETSC_TRUE;
-        }
-      }
-      PetscCall(VecRestoreArray(diag, &x));
-    }
+    if (jac->fixdiag && (!isset || !isspd)) PetscCall(PCJacobiFixZeroDiagonal_Private(diag, &zeroflag));
     PetscCall(VecLockReadPush(diag));
   }
   if (diagsqrt) {

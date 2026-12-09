@@ -2357,6 +2357,69 @@ cdef class DM(Object):
         self.set_attr('__operators__', context)
         CHKERR(DMKSPSetComputeOperators(self.dm, KSP_ComputeOps, <void*>context))
 
+    def copyDMKSP(self, DM dm) -> None:
+        """Share this DM's `KSP` callbacks with another DM.
+
+        Logically collective.
+
+        The other DM then computes the operators of a `KSP` with the
+        callbacks set by `setKSPComputeOperators` on this one.
+
+        Parameters
+        ----------
+        dm
+            The DM that takes the callbacks.
+
+        See Also
+        --------
+        setKSPComputeOperators, petsc.DMCopyDMKSP
+
+        """
+        CHKERR(DMCopyDMKSP(self.dm, dm.dm))
+        context = self.get_attr('__operators__')
+        if context is not None: dm.set_attr('__operators__', context)
+
+    def setPrecisionTwin(
+        self,
+        twin: Callable[..., DM | None] | None,
+        args: tuple[Any, ...] | None = None,
+        kargs: dict[str, Any] | None = None) -> None:
+        """Set the callback that gives this DM in another precision.
+
+        Logically collective.
+
+        A `PC` whose precision differs from that of its operator
+        (``-pc_precision``) builds its inner preconditioner on the
+        twin's matrix (`DM.createMatrix`). The callback is called as
+        ``twin(dm, precision, *args, **kargs)``, where ``precision`` is
+        ``"single"`` or ``"double"``, and returns a DM or `None` when
+        there is no DM in that precision.
+
+        Parameters
+        ----------
+        twin
+            The callback, or `None` to remove it.
+        args
+            Positional arguments for the callback.
+        kargs
+            Keyword arguments for the callback.
+
+        See Also
+        --------
+        PC.setUp
+
+        """
+        if twin is None:
+            CHKERR(PetscObjectComposeFunction(<PetscObject>self.dm, b"DMGetPrecisionTwin_C", NULL))
+            self.set_attr('__precisiontwin__', None)
+            return
+        if args  is None: args  = ()
+        if kargs is None: kargs = {}
+        self.set_attr('__precisiontwin__', (twin, args, kargs))
+        CHKERR(PetscObjectComposeFunction(
+                <PetscObject>self.dm, b"DMGetPrecisionTwin_C",
+                <PetscVoidFunction>DM_GetPrecisionTwin))
+
     def createFieldDecomposition(self) -> tuple[list, list, list]:
         """Return field splitting information.
 

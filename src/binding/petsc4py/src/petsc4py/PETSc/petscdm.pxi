@@ -201,6 +201,11 @@ cdef extern from * nogil:
     PetscErrorCode DMShellSetLocalVector(PetscDM, PetscVec)
 
     PetscErrorCode DMKSPSetComputeOperators(PetscDM, PetscKSPComputeOpsFunction, void*)
+    PetscErrorCode DMCopyDMKSP(PetscDM, PetscDM)
+
+    ctypedef enum PetscPrecision:
+        PETSC_PRECISION_INVALID
+    const char *const PetscPrecisionTypes[]
 
     PetscErrorCode DMCreateFieldDecomposition(PetscDM, PetscInt*, char***, PetscIS**, PetscDM**)
 
@@ -315,3 +320,24 @@ cdef PetscErrorCode DM_PyRestrictHook(
         hookop(Fine, Mrestrict, Rscale, Inject, Coarse, *args, **kargs)
     return PETSC_SUCCESS
 # -----------------------------------------------------------------------------
+
+# --------------------------------------------------------------------
+
+cdef PetscErrorCode DM_GetPrecisionTwin(
+    PetscDM        dm,
+    PetscPrecision precision,
+    PetscDM        *twin,
+   ) except PETSC_ERR_PYTHON with gil:
+    cdef DM Dm = ref_DM(dm)
+    cdef DM Twin
+    cdef object context = Dm.get_attr('__precisiontwin__')
+    assert context is not None and type(context) is tuple
+    (gettwin, args, kargs) = context
+    name = bytes2str(PetscPrecisionTypes[<int>precision]).lower()
+    result = gettwin(Dm, name, *args, **kargs)
+    twin[0] = NULL
+    if result is not None:
+        Twin = result
+        CHKERR(PetscINCREF(Twin.obj))
+        twin[0] = Twin.dm
+    return PETSC_SUCCESS
