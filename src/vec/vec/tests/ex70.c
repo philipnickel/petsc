@@ -30,7 +30,7 @@ int main(int argc, char **argv)
   PetscInt       n = 1000, lo, hi, imax, imaxs, imin, imins;
   PetscScalar    dot, dots, sum, sums, mdots[2], alpha[2] = {0.5, -0.25};
   PetscScalar   *a;
-  PetscReal      norm, norms, d, tol = 1e-5, vmax, vmaxs, vmin, vmins; // tol: a few roundings of float
+  PetscReal      norm, norms, d, tol = 1e-5, rtol = 1e-12, vmax, vmaxs, vmin, vmins; // tol: a few roundings of float
   PetscPrecision precision;
   VecType        type;
   PetscBool      single;
@@ -38,6 +38,8 @@ int main(int argc, char **argv)
   PetscFunctionBeginUser;
   PetscCall(PetscInitialize(&argc, &argv, NULL, help));
   PetscCall(PetscOptionsGetInt(NULL, NULL, "-n", &n, NULL));
+  // rtol: the reductions' error, larger where they accumulate in float
+  PetscCall(PetscOptionsGetReal(NULL, NULL, "-rtol", &rtol, NULL));
   // in double: the reference, a vector of the type given by -vec_type
   PetscCall(VecCreate(PETSC_COMM_WORLD, &x));
   PetscCall(VecSetSizes(x, PETSC_DECIDE, n));
@@ -105,7 +107,7 @@ int main(int argc, char **argv)
   PetscCall(VecRestoreArray(z, &a));
   PetscCall(PetscPrintf(PETSC_COMM_WORLD, "pointwise products agree to single precision: %s\n", d < tol ? "yes" : "no"));
 
-  // reductions, accumulated in double: of the stored values exactly but for the order of the sums
+  // reductions of the stored values: exact but for the order of the sums, when they accumulate in double
   PetscCall(VecCopyCast(ws, w));
   PetscCall(VecCopyCast(zs, z));
   PetscCall(VecDot(w, z, &dot));
@@ -114,13 +116,13 @@ int main(int argc, char **argv)
   PetscCall(VecNorm(ws, NORM_2, &norms));
   PetscCall(VecSum(z, &sum));
   PetscCall(VecSum(zs, &sums));
-  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "dot, norm and sum of the stored values: %s\n", PetscAbsScalar(dot - dots) < 1e-12 * PetscAbsScalar(dot) && PetscAbsReal(norm - norms) < 1e-12 * norm && PetscAbsScalar(sum - sums) < 1e-12 * PetscAbsScalar(sum) ? "yes" : "no"));
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "dot, norm and sum of the stored values: %s\n", PetscAbsScalar(dot - dots) < rtol * PetscAbsScalar(dot) && PetscAbsReal(norm - norms) < rtol * norm && PetscAbsScalar(sum - sums) < rtol * PetscAbsScalar(sum) ? "yes" : "no"));
   v[0] = ws;
   v[1] = zs;
   PetscCall(VecMDot(ws, 2, v, mdots));
   PetscCall(VecNorm(ws, NORM_1, &norms));
   PetscCall(VecNorm(w, NORM_1, &norm));
-  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "mdot and 1-norm: %s\n", PetscAbsScalar(mdots[1] - dot) < 1e-12 * PetscAbsScalar(dot) && PetscAbsReal(norm - norms) < 1e-12 * norm ? "yes" : "no"));
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "mdot and 1-norm: %s\n", PetscAbsScalar(mdots[1] - dot) < rtol * PetscAbsScalar(dot) && PetscAbsReal(norm - norms) < rtol * norm ? "yes" : "no"));
   PetscCall(VecNorm(ws, NORM_INFINITY, &norms));
   PetscCall(VecNorm(w, NORM_INFINITY, &norm));
   PetscCall(PetscPrintf(PETSC_COMM_WORLD, "max-norm: %s\n", norm == norms ? "yes" : "no"));
@@ -166,5 +168,12 @@ int main(int argc, char **argv)
     test:
       suffix: occa
       args: -vec_type occa
+    test:
+      suffix: occa_gpu_shape
+      args: -vec_type occa -vec_occa_gpu_shape
+    test:
+      # the kernels of a device without double (Metal): float accumulators, a host reference
+      suffix: occa_no_double
+      args: -vec_type standard -vec_occa_no_double -vec_occa_gpu_shape {{0 1}} -rtol 1e-6
 
 TEST*/
