@@ -177,19 +177,19 @@ inline void df_store(float *x, const dint i, const dfpair v) {
 #define DF_FOR(i) for (dint i = 0; i < n; ++i; @tile(BLOCK, @outer, @inner))
 #define DF_REDUCE(TERM, COMBINE) \
   for (dint b = 0; b < nb; ++b; @outer) { \
-    @shared float s[2 * BLOCK]; \
+    @shared float df_s[2 * BLOCK]; \
     for (dint t = 0; t < BLOCK; ++t; @inner) { \
       dfpair acc = df_zero(); \
       for (dint i = b * BLOCK + t; i < n; i += nb * BLOCK) acc = COMBINE(acc, TERM(i)); \
-      df_store(s, t, acc); \
+      df_store(df_s, t, acc); \
     } \
     for (dint alive = BLOCK / 2; alive > 0; alive /= 2) { \
       for (dint t = 0; t < BLOCK; ++t; @inner) { \
-        if (t < alive) df_store(s, t, COMBINE(df_load(s, t), df_load(s, t + alive))); \
+        if (t < alive) df_store(df_s, t, COMBINE(df_load(df_s, t), df_load(df_s, t + alive))); \
       } \
     } \
     for (dint t = 0; t < BLOCK; ++t; @inner) { \
-      if (t == 0) df_store(partial, b, df_load(s, 0)); \
+      if (t == 0) df_store(partial, b, df_load(df_s, 0)); \
     } \
   }
 #define DF_REDUCE_SUM(TERM) DF_REDUCE(TERM, DF_SUM)
