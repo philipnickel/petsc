@@ -1966,6 +1966,83 @@ PetscErrorCode VecCopy(Vec x, Vec y)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/*@
+  VecGetPrecision - Gets the precision in which a vector stores its values
+
+  Not Collective
+
+  Input Parameter:
+. x - the vector
+
+  Output Parameter:
+. precision - the precision, `PETSC_SCALAR_PRECISION` for all vector types of PETSc
+
+  Level: intermediate
+
+  Note:
+  A vector type whose values are stored in another precision has no array of `PetscScalar`. Its values reach vectors of
+  other precisions only through `VecCopyCast()`.
+
+.seealso: [](ch_vectors), `Vec`, `PetscPrecision`, `VecCopyCast()`, `PCSetPrecision()`
+@*/
+PetscErrorCode VecGetPrecision(Vec x, PetscPrecision *precision)
+{
+  PetscFunctionBegin;
+  PetscValidHeaderSpecific(x, VEC_CLASSID, 1);
+  PetscAssertPointer(precision, 2);
+  *precision = x->precision;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*@
+  VecCopyCast - Copies a vector `y = x`, rounding or widening the values when the two vectors store them in different precisions
+
+  Logically Collective
+
+  Input Parameter:
+. x - the vector
+
+  Output Parameter:
+. y - the copy, with the same local sizes as `x`
+
+  Level: intermediate
+
+  Notes:
+  If both vectors have the same precision this is `VecCopy()`.
+
+  Otherwise the vector type that stores the other precision provides the conversion: the function composed as
+  `"VecCopyCast_C"` on `x`, or else on `y`, with the calling sequence `PetscErrorCode cast(Vec x, Vec y)`. If neither
+  vector has it, this routine generates an error.
+
+.seealso: [](ch_vectors), `Vec`, `VecCopy()`, `VecGetPrecision()`, `PetscPrecision`, `PCSetPrecision()`
+@*/
+PetscErrorCode VecCopyCast(Vec x, Vec y)
+{
+  PetscErrorCode (*cast)(Vec, Vec) = NULL;
+  PetscInt n, m;
+
+  PetscFunctionBegin;
+  PetscValidHeaderSpecific(x, VEC_CLASSID, 1);
+  PetscValidHeaderSpecific(y, VEC_CLASSID, 2);
+  PetscCheckSameComm(x, 1, y, 2);
+  if (x->precision == y->precision) {
+    PetscCall(VecCopy(x, y));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+  PetscCall(VecGetLocalSize(x, &n));
+  PetscCall(VecGetLocalSize(y, &m));
+  PetscCheck(n == m, PETSC_COMM_SELF, PETSC_ERR_ARG_SIZ, "The vectors have local sizes %" PetscInt_FMT " and %" PetscInt_FMT, n, m);
+  PetscCall(PetscObjectQueryFunction((PetscObject)x, "VecCopyCast_C", &cast));
+  if (!cast) PetscCall(PetscObjectQueryFunction((PetscObject)y, "VecCopyCast_C", &cast));
+  PetscCheck(cast, PetscObjectComm((PetscObject)x), PETSC_ERR_SUP, "No conversion from a vector of type %s in %s precision to one of type %s in %s precision", ((PetscObject)x)->type_name, PetscPrecisionTypes[x->precision], ((PetscObject)y)->type_name, PetscPrecisionTypes[y->precision]);
+  PetscCall(VecSetErrorIfLocked(y, 2));
+  PetscCall(PetscLogEventBegin(VEC_Copy, x, y, 0, 0));
+  PetscCall((*cast)(x, y));
+  PetscCall(PetscLogEventEnd(VEC_Copy, x, y, 0, 0));
+  PetscCall(PetscObjectStateIncrease((PetscObject)y));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 PetscErrorCode VecSwapAsync_Private(Vec x, Vec y, PetscDeviceContext dctx)
 {
   PetscReal normxs[4], normys[4];
