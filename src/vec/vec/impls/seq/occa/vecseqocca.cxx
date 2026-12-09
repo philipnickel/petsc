@@ -624,3 +624,58 @@ PetscErrorCode VecOccaRestoreMemoryWrite(Vec v, occa::memory *m)
   PetscCall(VecOccaRestoreMemory(v, m));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
+
+/*@C
+  VecOccaSetPadding - Makes the OCCA memory of a `VECOCCA` or `VECOCCASINGLE` hold entries past its local values
+
+  Logically Collective
+
+  Input Parameters:
++ v       - the vector
+- padding - the number of entries past the local values
+
+  Level: advanced
+
+  Notes:
+  The memory from `VecOccaGetMemory()` then holds the local values followed by `padding` entries that belong to the
+  caller: no operation of the vector reads or writes them, and they are not copied to the host. A kernel can use
+  them for the values of other processes it reads together with the local ones, as the ghost values of
+  `VecCreateGhost()` follow the local values on the host. `VecDuplicate()` keeps the padding; the padding of the new
+  vector starts out with unspecified values. The values already on the device are kept.
+
+.seealso: [](ch_vectors), `VECOCCA`, `VecOccaGetPadding()`, `VecOccaGetMemory()`, `VecCreateGhost()`
+@*/
+PetscErrorCode VecOccaSetPadding(Vec v, PetscInt padding)
+{
+  PetscFunctionBegin;
+  PetscCall(VecOccaCheck_Private(v));
+  PetscValidLogicalCollectiveInt(v, padding, 2);
+  PetscCheck(padding >= 0, PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, "Padding %" PetscInt_FMT " must be nonnegative", padding);
+  if (Impl<float>::IsOcca(v)) PetscCall(Impl<float>::SetPadding(v, padding));
+  else PetscCall(Impl<PetscScalar>::SetPadding(v, padding));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*@C
+  VecOccaGetPadding - Gets the number of entries the OCCA memory of a `VECOCCA` or `VECOCCASINGLE` holds past its local values
+
+  Not Collective
+
+  Input Parameter:
+. v - the vector
+
+  Output Parameter:
+. padding - the number of entries past the local values
+
+  Level: advanced
+
+.seealso: [](ch_vectors), `VECOCCA`, `VecOccaSetPadding()`
+@*/
+PetscErrorCode VecOccaGetPadding(Vec v, PetscInt *padding)
+{
+  PetscFunctionBegin;
+  PetscCall(VecOccaCheck_Private(v));
+  PetscAssertPointer(padding, 2);
+  *padding = Impl<float>::IsOcca(v) ? VecOccaCast<float>(v)->padding : VecOccaCast<PetscScalar>(v)->padding;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
