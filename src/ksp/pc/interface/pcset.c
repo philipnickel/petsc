@@ -114,8 +114,9 @@ PETSC_INTERN PetscErrorCode PCGetDefaultType_Private(PC, const char *[]);
   Input Parameter:
 . pc - the preconditioner context
 
-  Options Database Key:
-. -pc_type - name of type, for example `bjacobi`
+  Options Database Keys:
++ -pc_type name                - name of type, for example `bjacobi`
+- -pc_precision (single|double) - precision in which the preconditioner runs, see `PCSetPrecision()`
 
   Level: advanced
 
@@ -129,9 +130,10 @@ PETSC_INTERN PetscErrorCode PCGetDefaultType_Private(PC, const char *[]);
 @*/
 PetscErrorCode PCSetFromOptions(PC pc)
 {
-  char        type[256];
-  const char *def;
-  PetscBool   flg;
+  char           type[256];
+  const char    *def;
+  PetscBool      flg;
+  PetscPrecision precision;
 
   PetscFunctionBegin;
   PetscValidHeaderSpecific(pc, PC_CLASSID, 1);
@@ -152,6 +154,8 @@ PetscErrorCode PCSetFromOptions(PC pc)
   if (flg) goto skipoptions;
 
   PetscCall(PetscOptionsBool("-pc_use_amat", "use Amat (instead of Pmat) to define preconditioner in nested inner solves", "PCSetUseAmat", pc->useAmat, &pc->useAmat, NULL));
+  PetscCall(PetscOptionsEnum("-pc_precision", "Precision in which the preconditioner runs", "PCSetPrecision", PetscPrecisionTypes, (PetscEnum)pc->precision, (PetscEnum *)&precision, &flg));
+  if (flg) PetscCall(PCSetPrecision(pc, precision));
 
   PetscTryTypeMethod(pc, setfromoptions, PetscOptionsObject);
 

@@ -249,6 +249,7 @@ Viewer (-ksp_view_eigenvalues_explicit) options:
 Preconditioner (PC) options:
   -pc_type <now icc : formerly icc>: Preconditioner (one of) nn tfs hmg bddc composite ksp lu icc patch bjacobi eisenstat deflation vpbjacobi redistribute sor mg pbjacobi cholesky mat qr svd fieldsplit mpi kaczmarz jacobi telescope redundant cp shell galerkin ilu exotic gasm gamg none lmvm asm lsc (PCSetType)
   -pc_use_amat: <now FALSE : formerly FALSE> use Amat (instead of Pmat) to define preconditioner in nested inner solves (PCSetUseAmat)
+  -pc_precision: <now INVALID : formerly INVALID> Precision in which the preconditioner runs (choose one of) INVALID BFLOAT16 __FP16 SINGLE DOUBLE __FLOAT128 (PCSetPrecision)
   ICC Options
   -pc_factor_in_place: <now FALSE : formerly FALSE> Form factored matrix in the same memory as the matrix (PCFactorSetUseInPlace)
   -pc_factor_fill: <now 1. : formerly 1.>: Expected non-zeros in factored matrix (PCFactorSetFill)

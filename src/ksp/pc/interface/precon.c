@@ -86,6 +86,216 @@ static PetscErrorCode PCLogEventsDeactivatePop(void)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+// Whether the type of pc runs in pc->precision only on the operator's twin in that precision (PCSetPrecision())
+static PetscErrorCode PCPrecisionBoundaryNeeded_Private(PC pc, PetscBool *needed)
+{
+  PetscErrorCode (*native)(PC, PetscPrecision) = NULL;
+  PetscPrecision opprecision;
+  Vec            x;
+
+  PetscFunctionBegin;
+  *needed = PETSC_FALSE;
+  if (pc->precision == PETSC_PRECISION_INVALID || !pc->pmat) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(PetscObjectQueryFunction((PetscObject)pc, "PCSetPrecision_C", &native));
+  if (native) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(MatCreateVecs(pc->pmat, NULL, &x));
+  PetscCall(VecGetPrecision(x, &opprecision));
+  PetscCall(VecDestroy(&x));
+  *needed = opprecision == pc->precision ? PETSC_FALSE : PETSC_TRUE;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+static PetscErrorCode PCPrecisionReset_Private(PC pc)
+{
+  PetscFunctionBegin;
+  PetscCall(PCDestroy(&pc->precisionpc));
+  PetscCall(VecDestroy(&pc->precisionx));
+  PetscCall(VecDestroy(&pc->precisiony));
+  pc->precisionboundary = PETSC_FALSE;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// The operator A in pc->precision: the matrix's own twin, else the matrix that the twin DM creates
+static PetscErrorCode PCPrecisionTwinMatrix_Private(PC pc, Mat A, DM dm, Mat *twin)
+{
+  PetscErrorCode (*get)(Mat, PetscPrecision, Mat *) = NULL;
+  PetscPrecision precision;
+  Vec            x;
+
+  PetscFunctionBegin;
+  *twin = NULL;
+  PetscCall(PetscObjectQueryFunction((PetscObject)A, "MatGetPrecisionTwin_C", &get));
+  if (get) PetscCall((*get)(A, pc->precision, twin));
+  if (!*twin && dm) PetscCall(DMCreateMatrix(dm, twin));
+  PetscCheck(*twin, PetscObjectComm((PetscObject)pc), PETSC_ERR_SUP, "PC %s cannot run in %s precision: its operator, of type %s, has no form in that precision (\"MatGetPrecisionTwin_C\" on the matrix or \"DMGetPrecisionTwin_C\" on the PC's DM)",
+             ((PetscObject)pc)->type_name, PetscPrecisionTypes[pc->precision], ((PetscObject)A)->type_name);
+  PetscCall(MatCreateVecs(*twin, NULL, &x));
+  PetscCall(VecGetPrecision(x, &precision));
+  PetscCall(VecDestroy(&x));
+  PetscCheck(precision == pc->precision, PetscObjectComm((PetscObject)pc), PETSC_ERR_PLIB, "The twin of the operator of type %s in %s precision has vectors in %s precision", ((PetscObject)A)->type_name, PetscPrecisionTypes[pc->precision], PetscPrecisionTypes[precision]);
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// Sets up a PC of the same type on the operator's twin in pc->precision, with the same options prefix
+static PetscErrorCode PCPrecisionSetUp_Private(PC pc)
+{
+  PetscErrorCode (*get)(Mat, PetscPrecision, Mat *) = NULL;
+  PetscBool first                                   = pc->precisionpc ? PETSC_FALSE : PETSC_TRUE;
+  Mat       A, P;
+
+  PetscFunctionBegin;
+  if (first) {
+    const char *prefix;
+
+    PetscCall(PCCreate(PetscObjectComm((PetscObject)pc), &pc->precisionpc));
+    PetscCall(PCGetOptionsPrefix(pc, &prefix));
+    PetscCall(PCSetOptionsPrefix(pc->precisionpc, prefix));
+    PetscCall(PCSetType(pc->precisionpc, ((PetscObject)pc)->type_name));
+    pc->precisionpc->precision      = pc->precision;
+    pc->precisionpc->erroriffailure = pc->erroriffailure;
+    pc->precisionpc->useAmat        = pc->useAmat;
+    pc->precisionpc->kspnestlevel   = pc->kspnestlevel;
+    if (pc->dm) {
+      PetscErrorCode (*getdm)(DM, PetscPrecision, DM *) = NULL;
+      DM twin                                           = NULL;
+
+      PetscCall(PetscObjectQueryFunction((PetscObject)pc->dm, "DMGetPrecisionTwin_C", &getdm));
+      if (getdm) PetscCall((*getdm)(pc->dm, pc->precision, &twin));
+      if (twin) {
+        PetscCall(PCSetDM(pc->precisionpc, twin));
+        PetscCall(DMDestroy(&twin));
+      }
+    }
+  }
+  // A twin from the matrix follows the matrix, one made by the twin DM is the DM's
+  PetscCall(PetscObjectQueryFunction((PetscObject)pc->pmat, "MatGetPrecisionTwin_C", &get));
+  if (first || get) {
+    PetscCall(PCPrecisionTwinMatrix_Private(pc, pc->pmat, pc->precisionpc->dm, &P));
+    if (pc->mat == pc->pmat) PetscCall(PetscObjectReference((PetscObject)P));
+    else PetscCall(PCPrecisionTwinMatrix_Private(pc, pc->mat, pc->precisionpc->dm, &A));
+    if (pc->mat == pc->pmat) A = P;
+    PetscCall(PCSetOperators(pc->precisionpc, A, P));
+    PetscCall(MatDestroy(&A));
+    PetscCall(MatDestroy(&P));
+  }
+  if (first) {
+    // A PC such as PCMG reads its options once it has its DM and operators
+    if (pc->setfromoptionscalled) PetscCall(PCSetFromOptions(pc->precisionpc));
+    PetscCall(MatCreateVecs(pc->precisionpc->pmat, &pc->precisiony, &pc->precisionx));
+  }
+  PetscCall(PCSetUp(pc->precisionpc));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// Removes the constants from v if they are in the null space (which must have no vectors, since those are in another precision)
+static PetscErrorCode PCPrecisionRemoveNullSpace_Private(PC pc, MatNullSpace nullsp, Vec v)
+{
+  PetscBool   constants;
+  PetscInt    n, N;
+  PetscScalar sum;
+
+  PetscFunctionBegin;
+  if (!nullsp) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(MatNullSpaceGetVecs(nullsp, &constants, &n, NULL));
+  PetscCheck(n == 0, PetscObjectComm((PetscObject)pc), PETSC_ERR_SUP, "A PC in %s precision on an operator in another supports a null space of the constants only, not one of %" PetscInt_FMT " vectors", PetscPrecisionTypes[pc->precision], n);
+  if (!constants) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(VecGetSize(v, &N));
+  if (!N) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(VecSum(v, &sum));
+  PetscCall(VecShift(v, sum / ((PetscScalar)(-1.0 * N))));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// y = B x with B the PC in pc->precision: x cast to that precision, the result cast back
+static PetscErrorCode PCPrecisionApply_Private(PC pc, Vec x, Vec y, PetscBool transpose)
+{
+  MatNullSpace nullsp;
+  Vec          in = transpose ? pc->precisiony : pc->precisionx, out = transpose ? pc->precisionx : pc->precisiony;
+
+  PetscFunctionBegin;
+  if (transpose) PetscCall(MatGetTransposeNullSpace(pc->pmat, &nullsp));
+  else PetscCall(MatGetNullSpace(pc->pmat, &nullsp));
+  PetscCall(VecCopyCast(x, in));
+  PetscCall(PCPrecisionRemoveNullSpace_Private(pc, nullsp, in));
+  if (transpose) PetscCall(PCApplyTranspose(pc->precisionpc, in, out));
+  else PetscCall(PCApply(pc->precisionpc, in, out));
+  PetscCall(PCPrecisionRemoveNullSpace_Private(pc, nullsp, out));
+  PetscCall(VecCopyCast(out, y));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*@
+  PCSetPrecision - Sets the precision in which the preconditioner runs
+
+  Logically Collective
+
+  Input Parameters:
++ pc        - the `PC` preconditioner context
+- precision - the precision, `PETSC_PRECISION_INVALID` for that of the operator (the default)
+
+  Options Database Key:
+. -pc_precision (single|double) - the precision
+
+  Level: intermediate
+
+  Notes:
+  A `PC` type that can run in another precision by itself composes `"PCSetPrecision_C"`, for example `PCLU` and
+  `PCCHOLESKY`, whose factorization packages `MATSOLVERMUMPS` and `MATSOLVERSUPERLU_DIST` read `-pc_precision`.
+
+  For any other type, if the operator's vectors (`MatCreateVecs()`) are in another precision, `PCSetUp()` sets up a
+  `PC` of the same type, with the same options prefix, on the operator in the requested precision. That operator is the
+  matrix's twin, from the function composed on the matrix as `"MatGetPrecisionTwin_C"`, or else the matrix created by
+  the twin of the `PC`'s `DM` (`DMCreateMatrix()`). The twin `DM` comes from the function composed on the `DM` as
+  `"DMGetPrecisionTwin_C"` and is the inner `PC`'s `DM`. Both functions have the calling sequence
+  `PetscErrorCode get(Obj o, PetscPrecision precision, Obj *twin)`, return a new reference, and return `NULL` if there
+  is no twin. If there is no twin operator, `PCSetUp()` generates an error. A later `PCSetUp()` takes the matrix's twin
+  again, but keeps the one created by the twin `DM`.
+
+  `PCApply()` and `PCApplyTranspose()` then cast the input vector to the requested precision with `VecCopyCast()`, apply
+  the inner `PC`, and cast the result back. If the operator's null space (or transpose null space) contains the
+  constants, they are removed from both vectors in the requested precision. The inner `PC` takes the options database
+  and the type, not settings made by calls on `pc`. `PCMatApply()` applies it column by column. `PCApplyRichardson()`,
+  `PCApplySymmetricLeft()` and `PCApplySymmetricRight()` generate an error.
+
+  The precision is reported by `PCView()`.
+
+.seealso: [](ch_ksp), `PC`, `PCGetPrecision()`, `PetscPrecision`, `VecCopyCast()`, `VecGetPrecision()`
+@*/
+PetscErrorCode PCSetPrecision(PC pc, PetscPrecision precision)
+{
+  PetscFunctionBegin;
+  PetscValidHeaderSpecific(pc, PC_CLASSID, 1);
+  PetscValidLogicalCollectiveEnum(pc, precision, 2);
+  if (pc->precision != precision) pc->setupcalled = PETSC_FALSE;
+  pc->precision = precision;
+  PetscTryMethod(pc, "PCSetPrecision_C", (PC, PetscPrecision), (pc, precision));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*@
+  PCGetPrecision - Gets the precision in which the preconditioner runs, as set with `PCSetPrecision()`
+
+  Not Collective
+
+  Input Parameter:
+. pc - the `PC` preconditioner context
+
+  Output Parameter:
+. precision - the precision, `PETSC_PRECISION_INVALID` for that of the operator
+
+  Level: intermediate
+
+.seealso: [](ch_ksp), `PC`, `PCSetPrecision()`, `PetscPrecision`
+@*/
+PetscErrorCode PCGetPrecision(PC pc, PetscPrecision *precision)
+{
+  PetscFunctionBegin;
+  PetscValidHeaderSpecific(pc, PC_CLASSID, 1);
+  PetscAssertPointer(precision, 2);
+  *precision = pc->precision;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /*@
   PCReset - Resets a `PC` context to the state it was in before `PCSetUp()` was called, and removes any allocated `Vec` and `Mat` from its data structure
 
@@ -108,6 +318,7 @@ PetscErrorCode PCReset(PC pc)
   PetscFunctionBegin;
   PetscValidHeaderSpecific(pc, PC_CLASSID, 1);
   PetscTryTypeMethod(pc, reset);
+  PetscCall(PCPrecisionReset_Private(pc));
   PetscCall(MatDestroy(&pc->pmat));
   PetscCall(MatDestroy(&pc->mat));
 
@@ -381,7 +592,8 @@ PetscErrorCode PCApply(PC pc, Vec x, Vec y)
   PetscCall(PCSetUp(pc));
   PetscCall(VecLockReadPush(x));
   PetscCall(PetscLogEventBegin(PC_Apply, pc, x, y, 0));
-  PetscUseTypeMethod(pc, apply, x, y);
+  if (pc->precisionboundary) PetscCall(PCPrecisionApply_Private(pc, x, y, PETSC_FALSE));
+  else PetscUseTypeMethod(pc, apply, x, y);
   PetscCall(PetscLogEventEnd(PC_Apply, pc, x, y, 0));
   if (pc->erroriffailure) PetscCall(VecValidValues_Internal(y, 3, PETSC_FALSE));
   PetscCall(VecLockReadPop(x));
@@ -430,11 +642,11 @@ static PetscErrorCode PCMatApplyTranspose_Private(PC pc, Mat X, Mat Y, PetscBool
   PetscCall(PCMatCheckBlocks_Private(pc, X, Y, "input vectors", "output vectors"));
   PetscCall(MatGetSize(Y, NULL, &N1));
   PetscCall(PCSetUp(pc));
-  if (!transpose && pc->ops->matapply) {
+  if (!pc->precisionboundary && !transpose && pc->ops->matapply) {
     PetscCall(PetscLogEventBegin(PC_MatApply, pc, X, Y, 0));
     PetscUseTypeMethod(pc, matapply, X, Y);
     PetscCall(PetscLogEventEnd(PC_MatApply, pc, X, Y, 0));
-  } else if (transpose && pc->ops->matapplytranspose) {
+  } else if (!pc->precisionboundary && transpose && pc->ops->matapplytranspose) {
     PetscCall(PetscLogEventBegin(PC_MatApply, pc, X, Y, 0));
     PetscUseTypeMethod(pc, matapplytranspose, X, Y);
     PetscCall(PetscLogEventEnd(PC_MatApply, pc, X, Y, 0));
@@ -526,6 +738,7 @@ PetscErrorCode PCApplySymmetricLeft(PC pc, Vec x, Vec y)
   PetscCheck(x != y, PetscObjectComm((PetscObject)pc), PETSC_ERR_ARG_IDN, "x and y must be different vectors");
   if (pc->erroriffailure) PetscCall(VecValidValues_Internal(x, 2, PETSC_TRUE));
   PetscCall(PCSetUp(pc));
+  PetscCheck(!pc->precisionboundary, PetscObjectComm((PetscObject)pc), PETSC_ERR_SUP, "PCApplySymmetricLeft() is not supported for a PC in another precision than its operator's");
   PetscCall(VecLockReadPush(x));
   PetscCall(PetscLogEventBegin(PC_ApplySymmetricLeft, pc, x, y, 0));
   PetscUseTypeMethod(pc, applysymmetricleft, x, y);
@@ -563,6 +776,7 @@ PetscErrorCode PCApplySymmetricRight(PC pc, Vec x, Vec y)
   PetscCheck(x != y, PetscObjectComm((PetscObject)pc), PETSC_ERR_ARG_IDN, "x and y must be different vectors");
   if (pc->erroriffailure) PetscCall(VecValidValues_Internal(x, 2, PETSC_TRUE));
   PetscCall(PCSetUp(pc));
+  PetscCheck(!pc->precisionboundary, PetscObjectComm((PetscObject)pc), PETSC_ERR_SUP, "PCApplySymmetricRight() is not supported for a PC in another precision than its operator's");
   PetscCall(VecLockReadPush(x));
   PetscCall(PetscLogEventBegin(PC_ApplySymmetricRight, pc, x, y, 0));
   PetscUseTypeMethod(pc, applysymmetricright, x, y);
@@ -605,7 +819,8 @@ PetscErrorCode PCApplyTranspose(PC pc, Vec x, Vec y)
   PetscCall(PCSetUp(pc));
   PetscCall(VecLockReadPush(x));
   PetscCall(PetscLogEventBegin(PC_Apply, pc, x, y, 0));
-  PetscUseTypeMethod(pc, applytranspose, x, y);
+  if (pc->precisionboundary) PetscCall(PCPrecisionApply_Private(pc, x, y, PETSC_TRUE));
+  else PetscUseTypeMethod(pc, applytranspose, x, y);
   PetscCall(PetscLogEventEnd(PC_Apply, pc, x, y, 0));
   PetscCall(VecLockReadPop(x));
   if (pc->erroriffailure) PetscCall(VecValidValues_Internal(y, 3, PETSC_FALSE));
@@ -634,6 +849,7 @@ PetscErrorCode PCApplyTransposeExists(PC pc, PetscBool *flg)
   PetscAssertPointer(flg, 2);
   if (pc->ops->applytranspose) *flg = PETSC_TRUE;
   else *flg = PETSC_FALSE;
+  if (pc->precisionpc) PetscCall(PCApplyTransposeExists(pc->precisionpc, flg));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -766,6 +982,12 @@ PetscErrorCode PCApplyRichardsonExists(PC pc, PetscBool *exists)
   PetscAssertPointer(exists, 2);
   if (pc->ops->applyrichardson) *exists = PETSC_TRUE;
   else *exists = PETSC_FALSE;
+  if (*exists) {
+    PetscBool boundary;
+
+    PetscCall(PCPrecisionBoundaryNeeded_Private(pc, &boundary));
+    if (boundary) *exists = PETSC_FALSE;
+  }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -811,6 +1033,7 @@ PetscErrorCode PCApplyRichardson(PC pc, Vec b, Vec y, Vec w, PetscReal rtol, Pet
   PetscValidHeaderSpecific(w, VEC_CLASSID, 4);
   PetscCheck(b != y, PetscObjectComm((PetscObject)pc), PETSC_ERR_ARG_IDN, "b and y must be different vectors");
   PetscCall(PCSetUp(pc));
+  PetscCheck(!pc->precisionboundary, PetscObjectComm((PetscObject)pc), PETSC_ERR_SUP, "PCApplyRichardson() is not supported for a PC in another precision than its operator's");
   PetscUseTypeMethod(pc, applyrichardson, b, y, w, rtol, abstol, dtol, its, guesszero, outits, reason);
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1033,10 +1256,19 @@ PetscErrorCode PCSetUp(PC pc)
     PetscCall(PCSetType(pc, def));
   }
 
+  if (!pc->setupcalled) {
+    PetscCall(PCPrecisionReset_Private(pc));
+    PetscCall(PCPrecisionBoundaryNeeded_Private(pc, &pc->precisionboundary));
+  }
+
   PetscCall(MatSetErrorIfFailure(pc->pmat, pc->erroriffailure));
   PetscCall(MatSetErrorIfFailure(pc->mat, pc->erroriffailure));
   PetscCall(PetscLogEventBegin(PC_SetUp, pc, 0, 0, 0));
-  if (pc->ops->setup) {
+  if (pc->precisionboundary) {
+    PetscCall(PCLogEventsDeactivatePush());
+    PetscCall(PCPrecisionSetUp_Private(pc));
+    PetscCall(PCLogEventsDeactivatePop());
+  } else if (pc->ops->setup) {
     PetscCall(PCLogEventsDeactivatePush());
     PetscUseTypeMethod(pc, setup);
     PetscCall(PCLogEventsDeactivatePop());
@@ -1071,6 +1303,10 @@ PetscErrorCode PCSetUpOnBlocks(PC pc)
   PetscFunctionBegin;
   PetscValidHeaderSpecific(pc, PC_CLASSID, 1);
   if (!pc->setupcalled) PetscCall(PCSetUp(pc)); /* "if" to prevent -info extra prints */
+  if (pc->precisionboundary) {
+    PetscCall(PCSetUpOnBlocks(pc->precisionpc));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
   if (!pc->ops->setuponblocks) PetscFunctionReturn(PETSC_SUCCESS);
   PetscCall(MatSetErrorIfFailure(pc->pmat, pc->erroriffailure));
   PetscCall(PetscLogEventBegin(PC_SetUpOnBlocks, pc, 0, 0, 0));
@@ -1742,8 +1978,15 @@ PetscErrorCode PCView(PC pc, PetscViewer viewer)
   if (isascii) {
     PetscCall(PetscObjectPrintClassNamePrefixType((PetscObject)pc, viewer));
     if (!pc->setupcalled) PetscCall(PetscViewerASCIIPrintf(viewer, "  PC has not been set up so information may be incomplete\n"));
+    if (pc->precision != PETSC_PRECISION_INVALID) {
+      PetscErrorCode (*native)(PC, PetscPrecision) = NULL;
+
+      PetscCall(PetscObjectQueryFunction((PetscObject)pc, "PCSetPrecision_C", &native));
+      PetscCall(PetscViewerASCIIPrintf(viewer, "  precision: %s%s\n", PetscPrecisionTypes[pc->precision], native ? " (native)" : (pc->precisionboundary ? " (boundary: on the operator's twin in that precision)" : (pc->setupcalled ? " (the operator's)" : ""))));
+    }
     PetscCall(PetscViewerASCIIPushTab(viewer));
-    PetscTryTypeMethod(pc, view, viewer);
+    if (pc->precisionboundary) PetscTryTypeMethod(pc->precisionpc, view, viewer);
+    else PetscTryTypeMethod(pc, view, viewer);
     PetscCall(PetscViewerASCIIPopTab(viewer));
     if (pc->mat) {
       PetscCall(PetscViewerGetFormat(viewer, &format));
