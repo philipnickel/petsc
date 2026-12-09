@@ -49,14 +49,15 @@ jobs:
       # The OIDC token prefix.dev exchanges for an upload credential.
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           pixi-version: v0.86.0
           # Nothing to install: the job builds packages, not an environment.
           run-install: false
-          auth-host: prefix.dev
+          # Credentials only for an upload: with no host the action sets up none.
+          auth-host: ${{ env.PUBLISH == 'true' && 'prefix.dev' || '' }}
           auth-workload-identity: ${{ env.PUBLISH }}
 
       # The build number is this run's, so every upload is a new build and nothing is raised by
