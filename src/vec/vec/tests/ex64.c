@@ -85,4 +85,9 @@ int main(int argc, char **argv)
       requires: kokkos kokkos_kernels
       args: -vec_type kokkos
 
+    test:
+      suffix: occa
+      requires: occa
+      args: -vec_type occa
+
 TEST*/

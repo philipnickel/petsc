@@ -14,6 +14,11 @@ PETSC_EXTERN PetscErrorCode VecCreate_SeqKokkos(Vec);
 PETSC_EXTERN PetscErrorCode VecCreate_MPIKokkos(Vec);
 PETSC_EXTERN PetscErrorCode VecCreate_Kokkos(Vec);
 #endif
+#if PetscDefined(HAVE_OCCA)
+PETSC_EXTERN PetscErrorCode VecCreate_SeqOcca(Vec);
+PETSC_EXTERN PetscErrorCode VecCreate_MPIOcca(Vec);
+PETSC_EXTERN PetscErrorCode VecCreate_Occa(Vec);
+#endif
 
 PetscBool VecRegisterAllCalled = PETSC_FALSE;
 
@@ -50,6 +55,11 @@ PetscErrorCode VecRegisterAll(void)
   PetscCall(VecRegister(VECSEQKOKKOS, VecCreate_SeqKokkos));
   PetscCall(VecRegister(VECMPIKOKKOS, VecCreate_MPIKokkos));
   PetscCall(VecRegister(VECKOKKOS, VecCreate_Kokkos));
+#endif
+#if PetscDefined(HAVE_OCCA)
+  PetscCall(VecRegister(VECSEQOCCA, VecCreate_SeqOcca));
+  PetscCall(VecRegister(VECMPIOCCA, VecCreate_MPIOcca));
+  PetscCall(VecRegister(VECOCCA, VecCreate_Occa));
 #endif
 #if PetscDefined(HAVE_HIP)
   PetscCall(VecRegister(VECSEQHIP, VecCreate_SeqHIP));

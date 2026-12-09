@@ -89,6 +89,11 @@ int main(int argc, char **argv)
          filter: sed -e 's/seqkokkos/seq/'
          requires: kokkos_kernels
        test:
+         suffix: 1_occa
+         args: -vec_type occa
+         filter: sed -e 's/seqocca/seq/'
+         requires: occa
+       test:
          suffix: 1_hip
          args: -vec_type hip
          filter: sed -e 's/seqhip/seq/'

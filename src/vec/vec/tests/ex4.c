@@ -80,12 +80,29 @@ int main(int argc, char **argv)
 
    test:
       diff_args: -j
+      suffix: occa
+      args: -vec_type occa
+      output_file: output/ex4_1.out
+      filter: grep -v type
+      requires: occa
+
+   test:
+      diff_args: -j
       suffix: kokkos2
       nsize: 2
       args: -vec_type kokkos
       output_file: output/ex4_1.out
       filter: grep -v type
       requires: kokkos_kernels
+
+   test:
+      diff_args: -j
+      suffix: occa2
+      nsize: 2
+      args: -vec_type occa
+      output_file: output/ex4_1.out
+      filter: grep -v type
+      requires: occa
 
    testset:
       diff_args: -j

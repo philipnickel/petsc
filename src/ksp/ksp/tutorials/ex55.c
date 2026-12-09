@@ -307,6 +307,15 @@ int main(int argc, char **args)
       filter: grep -v CONVERGED_RTOL
       output_file: output/empty.out
 
+   test:
+      # # VECOCCA (double) only: no PETSc matrix applies to VECOCCASINGLE (float) vectors; tests/ex93 covers those
+      suffix: occa
+      nsize: 4
+      requires: occa !complex
+      args: -ne 29 -ksp_type cg -pc_type pbjacobi -mat_vec_type occa -ksp_converged_reason
+      filter: grep -v CONVERGED_RTOL
+      output_file: output/empty.out
+
    # command line options match GPU defaults
    test:
       suffix: hypre_device
