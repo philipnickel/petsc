@@ -6,6 +6,8 @@
 #include <petsc/private/deviceimpl.h>
 #include <petscdevice_occa.h>
 
+#include <vector>
+
 using namespace Petsc::vec::occa;
 
 PetscInt      Petsc::vec::occa::VecOccaSubVectorStateId = -1;
@@ -15,9 +17,10 @@ namespace
 {
 
 /*
-  The kernels, in OKL. dfloat is the storage type, dint is PetscInt. A
+  The kernels, in OKL. dfloat is the storage type, dscalar is PetscScalar, dint is PetscInt. A
   reduction kernel takes the length n and the number of blocks nb, and writes one partial result per
-  block, accumulated in double, which the host combines.
+  block, accumulated in double, which the host combines. VECOCCA_REDUCE(TERM, COMBINE, INIT) starts
+  every accumulator at INIT, the identity of COMBINE.
 
   The loops have two shapes, chosen by the device's memory (VecOccaGetKernel_Private()):
   - VECOCCA_CPU 0 (CUDA, HIP and other devices): BLOCK threads per block. Reductions stride over the
@@ -29,6 +32,7 @@ namespace
 const char *okl_source = R"OKL(
 #define VECOCCA_ADD(a, b) ((a) + (b))
 #define VECOCCA_MAX(a, b) ((a) > (b) ? (a) : (b))
+#define VECOCCA_MIN(a, b) ((a) < (b) ? (a) : (b))
 #if VECOCCA_CPU
 // independent accumulators of a reduction, enough to hide the latency of vector floating-point adds
 #define VECOCCA_LANES 16
@@ -38,13 +42,13 @@ const char *okl_source = R"OKL(
   for (dint vecocca_b = 0; vecocca_b < CHUNKS; ++vecocca_b; @outer) \
     for (dint vecocca_t = 0; vecocca_t < 1; ++vecocca_t; @inner) \
       for (dint i = VECOCCA_START(vecocca_b, CHUNKS), vecocca_end = VECOCCA_START(vecocca_b + 1, CHUNKS); i < vecocca_end; ++i)
-#define VECOCCA_REDUCE(TERM, COMBINE) \
+#define VECOCCA_REDUCE(TERM, COMBINE, INIT) \
   for (dint b = 0; b < nb; ++b; @outer) { \
     for (dint t = 0; t < 1; ++t; @inner) { \
       const dint end = VECOCCA_START(b + 1, nb); \
-      double     a[VECOCCA_LANES], r = 0; \
+      double     a[VECOCCA_LANES], r = (INIT); \
       dint       i = VECOCCA_START(b, nb); \
-      for (int k = 0; k < VECOCCA_LANES; ++k) a[k] = 0; \
+      for (int k = 0; k < VECOCCA_LANES; ++k) a[k] = (INIT); \
       for (; i + VECOCCA_LANES <= end; i += VECOCCA_LANES) \
         for (int k = 0; k < VECOCCA_LANES; ++k) a[k] = COMBINE(a[k], TERM(i + k)); \
       for (; i < end; ++i) r = COMBINE(r, TERM(i)); \
@@ -54,11 +58,11 @@ const char *okl_source = R"OKL(
   }
 #else
 #define VECOCCA_FOR(i) for (dint i = 0; i < n; ++i; @tile(BLOCK, @outer, @inner))
-#define VECOCCA_REDUCE(TERM, COMBINE) \
+#define VECOCCA_REDUCE(TERM, COMBINE, INIT) \
   for (dint b = 0; b < nb; ++b; @outer) { \
     @shared double s[BLOCK]; \
     for (dint t = 0; t < BLOCK; ++t; @inner) { \
-      double acc = 0; \
+      double acc = (INIT); \
       for (dint i = b * BLOCK + t; i < n; i += nb * BLOCK) acc = COMBINE(acc, TERM(i)); \
       s[t] = acc; \
     } \
@@ -107,24 +111,54 @@ const char *okl_source = R"OKL(
 @kernel void vecocca_pointwisemult(const dint n, const dfloat *x, const dfloat *y, dfloat *w) {
   VECOCCA_FOR(i) w[i] = x[i] * y[i];
 }
+@kernel void vecocca_shift(const dint n, const dfloat alpha, dfloat *x) {
+  VECOCCA_FOR(i) x[i] += alpha;
+}
+@kernel void vecocca_reciprocal(const dint n, dfloat *x) {
+  VECOCCA_FOR(i) x[i] = (x[i] == 0) ? 0 : 1 / x[i];
+}
+@kernel void vecocca_widen(const dint n, const dfloat *x, dscalar *y) {
+  VECOCCA_FOR(i) y[i] = (dscalar)x[i];
+}
+@kernel void vecocca_narrow(const dint n, const dscalar *x, dfloat *y) {
+  VECOCCA_FOR(i) y[i] = (dfloat)x[i];
+}
+@kernel void vecocca_abs(const dint n, dfloat *x) {
+  VECOCCA_FOR(i) x[i] = (x[i] < 0) ? -x[i] : x[i];
+}
 @kernel void vecocca_pointwisedivide(const dint n, const dfloat *x, const dfloat *y, dfloat *w) {
   VECOCCA_FOR(i) w[i] = (y[i] == 0) ? 0 : x[i] / y[i];
 }
 
 #define VECOCCA_DOT(i) ((double)x[i] * (double)y[i])
+#define VECOCCA_VALUE(i) ((double)x[i])
 #define VECOCCA_ABS(i) ((double)(x[i] < 0 ? -x[i] : x[i]))
 #define VECOCCA_SQUARE(i) ((double)x[i] * (double)x[i])
 @kernel void vecocca_dot(const dint n, const dint nb, const dfloat *x, const dfloat *y, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_DOT, VECOCCA_ADD)
+  VECOCCA_REDUCE(VECOCCA_DOT, VECOCCA_ADD, 0)
+}
+@kernel void vecocca_sum(const dint n, const dint nb, const dfloat *x, double *partial) {
+  VECOCCA_REDUCE(VECOCCA_VALUE, VECOCCA_ADD, 0)
 }
 @kernel void vecocca_norm1(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_ABS, VECOCCA_ADD)
+  VECOCCA_REDUCE(VECOCCA_ABS, VECOCCA_ADD, 0)
 }
 @kernel void vecocca_norm2(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_SQUARE, VECOCCA_ADD)
+  VECOCCA_REDUCE(VECOCCA_SQUARE, VECOCCA_ADD, 0)
 }
 @kernel void vecocca_norminf(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_ABS, VECOCCA_MAX)
+  VECOCCA_REDUCE(VECOCCA_ABS, VECOCCA_MAX, 0)
+}
+// the largest and smallest value, from init (the smallest and largest real), and the first index with value (none, n, if there is none)
+@kernel void vecocca_max(const dint n, const dint nb, const double init, const dfloat *x, double *partial) {
+  VECOCCA_REDUCE(VECOCCA_VALUE, VECOCCA_MAX, init)
+}
+@kernel void vecocca_min(const dint n, const dint nb, const double init, const dfloat *x, double *partial) {
+  VECOCCA_REDUCE(VECOCCA_VALUE, VECOCCA_MIN, init)
+}
+#define VECOCCA_INDEX_OF(i) (x[i] == value ? i : none)
+@kernel void vecocca_indexof(const dint n, const dint nb, const dfloat value, const double none, const dfloat *x, double *partial) {
+  VECOCCA_REDUCE(VECOCCA_INDEX_OF, VECOCCA_MIN, none)
 }
 )OKL";
 
@@ -192,6 +226,7 @@ PetscErrorCode Petsc::vec::occa::VecOccaGetKernel_Private(const char *name, cons
     ::occa::json props;
 
     PetscCallCXX(props["defines/dfloat"] = scalar);
+    PetscCallCXX(props["defines/dscalar"] = ScalarName<PetscScalar>::value);
     PetscCallCXX(props["defines/dint"] = sizeof(PetscInt) == 8 ? "long long" : "int");
     PetscCallCXX(props["defines/BLOCK"] = Impl<PetscScalar>::block);
     PetscCallCXX(props["defines/VECOCCA_CPU"] = s->chunks > 0 ? 1 : 0);
@@ -302,11 +337,121 @@ PETSC_EXTERN PetscErrorCode VecCreate_Occa(Vec v)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/*MC
+   VECSEQOCCASINGLE - VECSEQOCCASINGLE = "seqoccasingle" - A sequential vector whose values are stored in single precision in OCCA memory
+
+   Options Database Key:
+.  -vec_type seqoccasingle - sets the vector type to `VECSEQOCCASINGLE` during a call to `VecSetFromOptions()`
+
+   Level: intermediate
+
+   Notes:
+   The values exist on the device only, as `float`, whatever `PetscScalar` is. `VecGetPrecision()` gives
+   `PETSC_PRECISION_SINGLE`. The vector has the operations of `VECSEQOCCA` that run as OCCA kernels, with reductions
+   accumulated in double, and also `VecSum()`, `VecShift()`, `VecReciprocal()`, `VecSetRandom()` and an ASCII `VecView()`.
+   It has no array of `PetscScalar`: `VecGetArray()` and every operation that needs one generate an error, and so does an
+   operation with an operand of another type. Its values reach other vectors through `VecCopyCast()`, on the device for a
+   `VECOCCA` and through a logged copy (`VecOccaCopyTo`, `VecOccaCopyFrom`) for any other type.
+
+   Its use is a preconditioner in single precision under a Krylov method in double, see `PCSetPrecision()`, whose
+   operators are `MATSHELL`s that act on the OCCA memory (`VecOccaGetMemory()`).
+
+.seealso: [](ch_vectors), `VECOCCASINGLE`, `VECMPIOCCASINGLE`, `VECSEQOCCA`, `VecCopyCast()`, `VecGetPrecision()`, `PCSetPrecision()`
+M*/
+PETSC_EXTERN PetscErrorCode VecCreate_SeqOccaSingle(Vec v)
+{
+  PetscMPIInt size;
+
+  PetscFunctionBegin;
+  PetscCallMPI(MPI_Comm_size(PetscObjectComm((PetscObject)v), &size));
+  PetscCheck(size <= 1, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, "Cannot create VECSEQOCCASINGLE on more than one process");
+  PetscCall(VecCreate_Seq_Private(v, NULL));
+  PetscCall(Impl<float>::Convert<Impl<float>>(v, VECSEQOCCASINGLE));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*MC
+   VECOCCASINGLE - VECOCCASINGLE = "occasingle" - A `VECSEQOCCASINGLE` on a single-process communicator, and `VECMPIOCCASINGLE` otherwise
+
+   Options Database Key:
+.  -vec_type occasingle - sets the vector type to `VECOCCASINGLE` during a call to `VecSetFromOptions()`
+
+   Level: intermediate
+
+.seealso: [](ch_vectors), `VECSEQOCCASINGLE`, `VECMPIOCCASINGLE`, `VECOCCA`
+M*/
+PETSC_EXTERN PetscErrorCode VecCreate_OccaSingle(Vec v)
+{
+  PetscMPIInt size;
+
+  PetscFunctionBegin;
+  PetscCallMPI(MPI_Comm_size(PetscObjectComm((PetscObject)v), &size));
+  PetscCall(VecSetType(v, size == 1 ? VECSEQOCCASINGLE : VECMPIOCCASINGLE));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// y = x between a VECOCCASINGLE and a vector in PetscScalar precision, either way (VecCopyCast())
+PetscErrorCode Petsc::vec::occa::VecOccaCopyCast_Private(Vec x, Vec y)
+{
+  using Single         = Impl<float>;
+  using Scalar         = Impl<PetscScalar>;
+  const PetscInt     n = x->map->n;
+  ::occa::memory     xd, yd;
+  ::occa::kernel     k;
+  std::vector<float> values;
+
+  PetscFunctionBegin;
+  if (Single::IsOcca(x)) {
+    PetscCheck(y->precision == PETSC_SCALAR_PRECISION, PetscObjectComm((PetscObject)x), PETSC_ERR_SUP, "A vector of type %s is cast to one in %s precision only", ((PetscObject)x)->type_name, PetscPrecisionTypes[PETSC_SCALAR_PRECISION]);
+    PetscCall(Single::DeviceRead(x, &xd));
+    if (Scalar::AllOnDevice(y)) {
+      PetscCall(Scalar::DeviceWrite(y, &yd));
+      PetscCall(Single::Kernel("vecocca_widen", &k));
+      PetscCall(PetscLogGpuTimeBegin());
+      if (n) PetscCallCXX(k(n, xd, yd));
+      PetscCall(PetscLogGpuTimeEnd());
+    } else {
+      PetscScalar *a;
+
+      PetscCallCXX(values.resize(n));
+      PetscCall(PetscLogEventBegin(VEC_OccaCopyToHost, x, 0, 0, 0));
+      if (n) PetscCallCXX(xd.copyTo(values.data(), n));
+      PetscCall(PetscLogGpuToCpu(n * sizeof(float)));
+      PetscCall(PetscLogEventEnd(VEC_OccaCopyToHost, x, 0, 0, 0));
+      PetscCall(VecGetArrayWrite(y, &a));
+      for (PetscInt i = 0; i < n; ++i) a[i] = (PetscScalar)values[i];
+      PetscCall(VecRestoreArrayWrite(y, &a));
+    }
+  } else {
+    PetscCheck(Single::IsOcca(y) && x->precision == PETSC_SCALAR_PRECISION, PetscObjectComm((PetscObject)x), PETSC_ERR_SUP, "A vector of type %s is cast to one of type %s", ((PetscObject)x)->type_name, ((PetscObject)y)->type_name);
+    PetscCall(Single::DeviceWrite(y, &yd));
+    if (Scalar::AllOnDevice(x)) {
+      PetscCall(Scalar::DeviceRead(x, &xd));
+      PetscCall(Single::Kernel("vecocca_narrow", &k));
+      PetscCall(PetscLogGpuTimeBegin());
+      if (n) PetscCallCXX(k(n, xd, yd));
+      PetscCall(PetscLogGpuTimeEnd());
+    } else {
+      const PetscScalar *a;
+
+      PetscCallCXX(values.resize(n));
+      PetscCall(VecGetArrayRead(x, &a));
+      for (PetscInt i = 0; i < n; ++i) values[i] = (float)PetscRealPart(a[i]);
+      PetscCall(VecRestoreArrayRead(x, &a));
+      PetscCall(PetscLogEventBegin(VEC_OccaCopyToDevice, y, 0, 0, 0));
+      if (n) PetscCallCXX(yd.copyFrom(values.data(), n));
+      PetscCall(PetscLogCpuToGpu(n * sizeof(float)));
+      PetscCall(PetscLogEventEnd(VEC_OccaCopyToDevice, y, 0, 0, 0));
+    }
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 static PetscErrorCode VecOccaCheck_Private(Vec v)
 {
   PetscFunctionBegin;
   PetscValidHeaderSpecific(v, VEC_CLASSID, 1);
-  PetscCheck(Impl<PetscScalar>::IsOcca(v), PetscObjectComm((PetscObject)v), PETSC_ERR_ARG_WRONG, "Vector of type %s is not a VECOCCA", ((PetscObject)v)->type_name);
+  PetscCheck(Impl<PetscScalar>::IsOcca(v) || Impl<float>::IsOcca(v), PetscObjectComm((PetscObject)v), PETSC_ERR_ARG_WRONG, "Vector of type %s is not a VECOCCA or VECOCCASINGLE", ((PetscObject)v)->type_name);
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -349,8 +494,10 @@ PetscErrorCode VecOccaGetDevice(occa::device *device)
 
   Level: intermediate
 
-  Note:
+  Notes:
   Restore it with `VecOccaRestoreMemory()`, which marks the device copy as the valid one.
+
+  The memory holds `PetscScalar` for a `VECOCCA` and `float` for a `VECOCCASINGLE`.
 
 .seealso: [](ch_vectors), `VECOCCA`, `VecOccaRestoreMemory()`, `VecOccaGetMemoryRead()`, `VecOccaGetMemoryWrite()`, `VecGetArrayAndMemType()`
 @*/
@@ -359,7 +506,8 @@ PetscErrorCode VecOccaGetMemory(Vec v, occa::memory *m)
   PetscFunctionBegin;
   PetscCall(VecOccaCheck_Private(v));
   PetscAssertPointer(m, 2);
-  PetscCall(Impl<PetscScalar>::DeviceReadWrite(v, m));
+  if (Impl<float>::IsOcca(v)) PetscCall(Impl<float>::DeviceReadWrite(v, m));
+  else PetscCall(Impl<PetscScalar>::DeviceReadWrite(v, m));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -406,7 +554,8 @@ PetscErrorCode VecOccaGetMemoryRead(Vec v, occa::memory *m)
   PetscFunctionBegin;
   PetscCall(VecOccaCheck_Private(v));
   PetscAssertPointer(m, 2);
-  PetscCall(Impl<PetscScalar>::DeviceRead(v, m));
+  if (Impl<float>::IsOcca(v)) PetscCall(Impl<float>::DeviceRead(v, m));
+  else PetscCall(Impl<PetscScalar>::DeviceRead(v, m));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -451,7 +600,8 @@ PetscErrorCode VecOccaGetMemoryWrite(Vec v, occa::memory *m)
   PetscFunctionBegin;
   PetscCall(VecOccaCheck_Private(v));
   PetscAssertPointer(m, 2);
-  PetscCall(Impl<PetscScalar>::DeviceWrite(v, m));
+  if (Impl<float>::IsOcca(v)) PetscCall(Impl<float>::DeviceWrite(v, m));
+  else PetscCall(Impl<PetscScalar>::DeviceWrite(v, m));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

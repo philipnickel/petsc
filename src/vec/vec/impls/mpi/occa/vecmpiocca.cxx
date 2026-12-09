@@ -50,6 +50,26 @@ struct ImplMPI : Impl<T> {
     else PetscCall(VecNorm_MPI_Default(x, type, z, base::NormLocal));
     PetscFunctionReturn(PETSC_SUCCESS);
   }
+
+  static PetscErrorCode max(Vec x, PetscInt *idx, PetscReal *z) noexcept
+  {
+    const MPI_Op ops[] = {MPIU_MAXLOC, MPIU_MAX};
+
+    PetscFunctionBegin;
+    if (!base::AllOnDevice(x)) PetscCall(base::template Host<decltype(&_VecOps::max), &_VecOps::max, false>::Apply(x, idx, z));
+    else PetscCall(VecMinMax_MPI_Default(x, idx, z, base::template MinMaxLocal<true>, ops));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  static PetscErrorCode min(Vec x, PetscInt *idx, PetscReal *z) noexcept
+  {
+    const MPI_Op ops[] = {MPIU_MINLOC, MPIU_MIN};
+
+    PetscFunctionBegin;
+    if (!base::AllOnDevice(x)) PetscCall(base::template Host<decltype(&_VecOps::min), &_VecOps::min, false>::Apply(x, idx, z));
+    else PetscCall(VecMinMax_MPI_Default(x, idx, z, base::template MinMaxLocal<false>, ops));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
 };
 
 } // namespace
@@ -73,5 +93,26 @@ PETSC_EXTERN PetscErrorCode VecCreate_MPIOcca(Vec v)
   PetscFunctionBegin;
   PetscCall(VecCreate_MPI(v));
   PetscCall(Impl<PetscScalar>::Convert<ImplMPI<PetscScalar>>(v, VECMPIOCCA));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*MC
+   VECMPIOCCASINGLE - VECMPIOCCASINGLE = "mpioccasingle" - A parallel vector whose values are stored in single precision in OCCA memory
+
+   Options Database Key:
+.  -vec_type mpioccasingle - sets the vector type to `VECMPIOCCASINGLE` during a call to `VecSetFromOptions()`
+
+   Level: intermediate
+
+   Note:
+   See `VECSEQOCCASINGLE`. It has no ghost points and no host copy.
+
+.seealso: [](ch_vectors), `VECOCCASINGLE`, `VECSEQOCCASINGLE`, `VECMPIOCCA`, `VecCopyCast()`
+M*/
+PETSC_EXTERN PetscErrorCode VecCreate_MPIOccaSingle(Vec v)
+{
+  PetscFunctionBegin;
+  PetscCall(VecCreate_MPI_Private(v, PETSC_FALSE, 0, NULL));
+  PetscCall(Impl<float>::Convert<ImplMPI<float>>(v, VECMPIOCCASINGLE));
   PetscFunctionReturn(PETSC_SUCCESS);
 }

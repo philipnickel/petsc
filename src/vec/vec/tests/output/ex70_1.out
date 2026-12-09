@@ -1,0 +1,8 @@
+updates agree to single precision: yes
+pointwise products agree to single precision: yes
+dot, norm and sum of the stored values: yes
+mdot and 1-norm: yes
+max-norm: yes
+max and min with their index: yes
+abs: yes
+set and copy: yes

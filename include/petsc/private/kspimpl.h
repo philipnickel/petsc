@@ -273,19 +273,36 @@ static inline PetscScalar KSPNoisyHash_Private(PetscInt xx)
   return (PetscScalar)(((PetscInt64)x - 2147483648) * 5.e-10); /* center around zero, scaled about -1. to 1.*/
 }
 
+/*
+  A vector that stores its values in a precision other than PetscScalar's has no PetscScalar array:
+  the values are made in a standard vector of the same layout and reach it through VecCopyCast()
+*/
 static inline PetscErrorCode KSPSetNoisy_Private(Mat A, Vec v)
 {
-  PetscScalar *a;
-  PetscInt     n, istart;
-  MatNullSpace nullsp = NULL;
+  PetscScalar   *a;
+  PetscInt       n, N, istart;
+  MatNullSpace   nullsp = NULL;
+  PetscPrecision precision;
+  Vec            w = v;
 
   PetscFunctionBegin;
   if (A) PetscCall(MatGetNullSpace(A, &nullsp));
-  PetscCall(VecGetOwnershipRange(v, &istart, NULL));
+  PetscCall(VecGetPrecision(v, &precision));
   PetscCall(VecGetLocalSize(v, &n));
-  PetscCall(VecGetArrayWrite(v, &a));
+  PetscCall(VecGetSize(v, &N));
+  if (precision != PETSC_SCALAR_PRECISION) {
+    PetscCall(VecCreate(PetscObjectComm((PetscObject)v), &w));
+    PetscCall(VecSetSizes(w, n, N));
+    PetscCall(VecSetType(w, VECSTANDARD));
+  }
+  PetscCall(VecGetOwnershipRange(w, &istart, NULL));
+  PetscCall(VecGetArrayWrite(w, &a));
   for (PetscInt i = 0; i < n; ++i) a[i] = KSPNoisyHash_Private(i + istart);
-  PetscCall(VecRestoreArrayWrite(v, &a));
+  PetscCall(VecRestoreArrayWrite(w, &a));
+  if (w != v) {
+    PetscCall(VecCopyCast(w, v));
+    PetscCall(VecDestroy(&w));
+  }
   if (nullsp) PetscCall(MatNullSpaceRemove(nullsp, v));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
