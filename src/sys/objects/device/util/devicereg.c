@@ -53,6 +53,7 @@ const char *const PetscDeviceTypes[] = {
   "cuda",
   "hip",
   "sycl",
+  "occa",
   "max",
   "PetscDeviceType",
   "PETSC_DEVICE_",

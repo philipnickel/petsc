@@ -27,8 +27,8 @@ static PetscErrorCode TestAllocate(PetscDeviceContext dctx, PetscRandom rand, Pe
     PetscDeviceType dtype;
 
     PetscCall(PetscDeviceContextGetDeviceType(dctx, &dtype));
-    // host device context cannot handle this
-    if (dtype == PETSC_DEVICE_HOST) PetscFunctionReturn(PETSC_SUCCESS);
+    // host and OCCA device contexts cannot handle this
+    if (dtype == PETSC_DEVICE_HOST || dtype == PETSC_DEVICE_OCCA) PetscFunctionReturn(PETSC_SUCCESS);
   }
   // test basic allocation, deallocation
   PetscCall(IncrementSize(rand, &n));
@@ -112,7 +112,7 @@ static PetscErrorCode TestAsyncCoherence(PetscDeviceContext dctx, PetscRandom ra
   for (PetscInt i = 0; i < nsub; ++i) {
     PetscCall(PetscDeviceMalloc(sub[i], PETSC_MEMTYPE_HOST, n, &ptr));
     PetscCall(PetscDeviceFree(sub[i], ptr));
-    if (dtype != PETSC_DEVICE_HOST) {
+    if (dtype != PETSC_DEVICE_HOST && dtype != PETSC_DEVICE_OCCA) {
       PetscCall(PetscDeviceMalloc(sub[i], PETSC_MEMTYPE_DEVICE, n, &ptr));
       PetscCall(PetscDeviceFree(sub[i], ptr));
     }
@@ -134,7 +134,7 @@ static PetscErrorCode TestAsyncCoherence(PetscDeviceContext dctx, PetscRandom ra
   PetscCall(PetscDeviceFree(sub[1], ptr));
 
   // test the transfers are serialized
-  if (dtype != PETSC_DEVICE_HOST) {
+  if (dtype != PETSC_DEVICE_HOST && dtype != PETSC_DEVICE_OCCA) {
     PetscCall(PetscDeviceCalloc(dctx, PETSC_MEMTYPE_DEVICE, n, &ptr));
     PetscCall(PetscDeviceMalloc(dctx, PETSC_MEMTYPE_HOST, n, &tmp_ptr));
     PetscCall(PetscDeviceArrayCopy(sub[0], tmp_ptr, ptr, n));
@@ -226,6 +226,11 @@ int main(int argc, char *argv[])
       args: -default_device_type sycl
       suffix: sycl
 
+    test:
+      requires: occa
+      args: -default_device_type occa
+      suffix: occa
+
   testset:
     output_file: output/ExitSuccess.out
     requires: !defined(PETSC_USE_DEBUG) defined(PETSC_DEVICELANGUAGE_CXX)
@@ -251,6 +256,11 @@ int main(int argc, char *argv[])
       TODO: unclear if it is needed
       args: -default_device_type sycl
       suffix: sycl
+
+    test:
+      requires: occa
+      args: -default_device_type occa
+      suffix: occa
 
   test:
     requires: !defined(PETSC_DEVICELANGUAGE_CXX)

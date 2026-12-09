@@ -67,6 +67,11 @@ int main(int argc, char *argv[])
       args: -root_device_context_device_type sycl
       suffix: sycl
 
+    test:
+      requires: occa
+      args: -root_device_context_device_type occa
+      suffix: occa
+
   testset:
     requires: !defined(PETSC_DEVICELANGUAGE_CXX)
     output_file: output/ExitSuccess.out

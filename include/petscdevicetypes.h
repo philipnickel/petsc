@@ -410,6 +410,7 @@ PETSC_EXTERN const char *const PetscDeviceInitTypes[];
 . `PETSC_DEVICE_CUDA` - CUDA enabled GPU
 . `PETSC_DEVICE_HIP`  - ROCM/HIP enabled GPU
 . `PETSC_DEVICE_SYCL` - SYCL enabled device
+. `PETSC_DEVICE_OCCA` - OCCA device, whose backend (Serial, OpenMP, Metal, ...) is chosen at run time
 - `PETSC_DEVICE_MAX`  - Always 1 greater than the largest valid `PetscDeviceType`, invalid type, do not use
 
   Level: beginner
@@ -424,6 +425,7 @@ typedef enum {
   PETSC_DEVICE_CUDA,
   PETSC_DEVICE_HIP,
   PETSC_DEVICE_SYCL,
+  PETSC_DEVICE_OCCA,
   PETSC_DEVICE_MAX
 } PetscDeviceType;
 PETSC_EXTERN const char *const PetscDeviceTypes[];

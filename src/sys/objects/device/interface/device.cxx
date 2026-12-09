@@ -10,6 +10,9 @@
 #if PetscDefined(HAVE_SYCL)
   #include "../impls/sycl/sycldevice.hpp"
 #endif
+#if PetscDefined(HAVE_OCCA)
+  #include "../impls/occa/occadevice.hpp"
+#endif
 
 #include <utility> // std::make_pair
 
@@ -35,6 +38,9 @@ cupm::Device<cupm::DeviceType::HIP> HIPDevice{PetscDeviceContextCreate_HIP};
 #endif
 #if PetscDefined(HAVE_SYCL)
 sypm::Device SYCLDevice{PetscDeviceContextCreate_SYCL};
+#endif
+#if PetscDefined(HAVE_OCCA)
+occadev::Device OCCADevice{PetscDeviceContextCreate_OCCA};
 #endif
 
 } // namespace
@@ -121,6 +127,7 @@ PetscErrorCode PetscDeviceCreate(PetscDeviceType type, PetscInt devid, PetscDevi
     PETSC_DEVICE_CASE_IF_PETSC_DEFINED(CUDA, getDevice, *device, devid);
     PETSC_DEVICE_CASE_IF_PETSC_DEFINED(HIP, getDevice, *device, devid);
     PETSC_DEVICE_CASE_IF_PETSC_DEFINED(SYCL, getDevice, *device, devid);
+    PETSC_DEVICE_CASE_IF_PETSC_DEFINED(OCCA, getDevice, *device, devid);
   default:
     /* in case the above macros expand to nothing this silences any unused variable warnings */
     (void)devid;
@@ -193,6 +200,9 @@ PetscErrorCode PetscDeviceConfigure(PetscDevice device)
     goto error;
   case PETSC_DEVICE_SYCL:
     if (PetscDefined(HAVE_SYCL)) break;
+    goto error;
+  case PETSC_DEVICE_OCCA:
+    if (PetscDefined(HAVE_OCCA)) break;
     goto error;
   default:
   error:
@@ -342,7 +352,7 @@ auto default_device_type = DefaultDeviceType();
 
   Notes:
   Unless selected by the user, the default device is selected in the following order\:
-  `PETSC_DEVICE_HIP`, `PETSC_DEVICE_CUDA`, `PETSC_DEVICE_SYCL`, `PETSC_DEVICE_HOST`.
+  `PETSC_DEVICE_HIP`, `PETSC_DEVICE_CUDA`, `PETSC_DEVICE_SYCL`, `PETSC_DEVICE_OCCA`, `PETSC_DEVICE_HOST`.
 
 .seealso: `PetscDeviceType`, `PetscDeviceSetDefaultDeviceType()`, `PetscDeviceGetType()`
 @*/
@@ -515,6 +525,7 @@ PetscErrorCode PetscDeviceInitializeTypeFromOptions_Private(MPI_Comm comm, Petsc
     PETSC_DEVICE_CASE_IF_PETSC_DEFINED(CUDA, initialize, comm, &defaultDeviceId, &defaultView, defaultInitType);
     PETSC_DEVICE_CASE_IF_PETSC_DEFINED(HIP, initialize, comm, &defaultDeviceId, &defaultView, defaultInitType);
     PETSC_DEVICE_CASE_IF_PETSC_DEFINED(SYCL, initialize, comm, &defaultDeviceId, &defaultView, defaultInitType);
+    PETSC_DEVICE_CASE_IF_PETSC_DEFINED(OCCA, initialize, comm, &defaultDeviceId, &defaultView, defaultInitType);
   default:
     SETERRQ(comm, PETSC_ERR_PLIB, "PETSc was seemingly configured for PetscDeviceType %s but we've fallen through all cases in a switch", PetscDeviceTypes[type]);
   }
@@ -660,7 +671,8 @@ PetscErrorCode PetscDeviceInitializeFromOptions_Internal(MPI_Comm comm)
   static_assert(Petsc::util::to_underlying(PETSC_DEVICE_CUDA) == 1, "");
   static_assert(Petsc::util::to_underlying(PETSC_DEVICE_HIP) == 2, "");
   static_assert(Petsc::util::to_underlying(PETSC_DEVICE_SYCL) == 3, "");
-  static_assert(Petsc::util::to_underlying(PETSC_DEVICE_MAX) == 4, "");
+  static_assert(Petsc::util::to_underlying(PETSC_DEVICE_OCCA) == 4, "");
+  static_assert(Petsc::util::to_underlying(PETSC_DEVICE_MAX) == 5, "");
   for (int i = PETSC_DEVICE_HOST; i < PETSC_DEVICE_MAX; ++i) {
     const auto deviceType = PetscDeviceTypeCast(i);
     auto       initType   = defaultInitType;
