@@ -23,10 +23,26 @@ class Configure(config.package.CMakePackage):
     self.odeps  = [self.openmp]
     return
 
+  def applyPatches(self):
+    '''On Apple arm64, call kernels through fixed-arity function types (libocca/occa#810): a variadic call passes the arguments on the stack, where the kernel does not read them'''
+    import os
+    if not (config.setCompilers.Configure.isDarwin(self.log) and config.setCompilers.Configure.isARM(self.log)): return
+    lines = ['switch (argc) {']
+    for n in range(129):
+      types = ', '.join(['void*'] * n) if n else 'void'
+      args  = ', '.join('args[%d]' % i for i in range(n))
+      lines += ['  case %d:' % n, '    ((void (*)(%s)) f)(%s);' % (types, args), '    break;']
+    lines += ['  default:', '    OCCA_FORCE_ERROR("TOO MANY KERNEL ARGUMENTS REQUESTED");', '}', '']
+    with open(os.path.join(self.packageDir, 'scripts', 'codegen', 'runFunction.cpp_codegen.in'), 'w') as f:
+      f.write('\n'.join(lines))
+    return
+
   def formCMakeConfigureArgs(self):
     args = config.package.CMakePackage.formCMakeConfigureArgs(self)
     args.append('-DOCCA_ENABLE_OPENMP=' + ('ON' if self.openmp.found else 'OFF'))
-    for backend in ['CUDA','HIP','OPENCL','DPCPP','METAL','FORTRAN']:
+    # Metal on macOS: its kernels are compiled at run time with xcrun metal
+    args.append('-DOCCA_ENABLE_METAL=' + ('ON' if config.setCompilers.Configure.isDarwin(self.log) else 'OFF'))
+    for backend in ['CUDA','HIP','OPENCL','DPCPP','FORTRAN']:
       args.append('-DOCCA_ENABLE_'+backend+'=OFF')
     args.append('-DOCCA_ENABLE_TESTS=OFF')
     args.append('-DOCCA_ENABLE_EXAMPLES=OFF')
