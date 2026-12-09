@@ -5,6 +5,7 @@
 #include <../src/vec/vec/impls/dvecimpl.h>
 #include <../src/vec/vec/impls/mpi/pvecimpl.h>
 
+#include <cfloat>
 #include <cstddef>
 #include <string>
 #include <type_traits>
@@ -34,7 +35,8 @@
   its DEVICE and MEMORY-for-the-device operations are its only ones, every HOST_* and getarray
   slot is NULL, so PETSc refuses what would read its values as PetscScalar ("Cannot get array"),
   and an operation with an operand that is not a VECOCCASINGLE generates an error. Its values reach
-  other vectors through VecCopyCast() only. Reductions accumulate in double for both types.
+  other vectors through VecCopyCast() only. Reductions accumulate in double for both types, or in
+  float on a device without double (Metal), where VECOCCA itself is not available.
 */
 #define VECOCCA_OPS(X) \
   X(duplicate, MEMORY) \
@@ -146,8 +148,9 @@ PETSC_INTERN PetscLogEvent  VEC_OccaCopyToDevice, VEC_OccaCopyToHost, VEC_OccaHo
 PETSC_INTERN PetscErrorCode VecOccaInitializePackage_Private(void);
 PETSC_INTERN PetscErrorCode VecOccaGetDevice_Private(::occa::device **);
 PETSC_INTERN PetscErrorCode VecOccaGetKernel_Private(const char *, const char *, ::occa::kernel *);
-PETSC_INTERN PetscErrorCode VecOccaGetMemType_Private(PetscMemType *);
 PETSC_INTERN PetscErrorCode VecOccaGetChunks_Private(PetscInt *);
+PETSC_INTERN PetscErrorCode VecOccaHasDouble_Private(PetscBool *);
+PETSC_INTERN PetscErrorCode VecOccaIsShared_Private(PetscBool *);
 PETSC_INTERN PetscErrorCode VecOccaCopyCast_Private(Vec, Vec);
 PETSC_INTERN PetscInt       VecOccaSubVectorStateId;
 
@@ -167,7 +170,7 @@ struct ScalarName<float> {
 template <typename T>
 struct Vec_Occa {
   ::occa::memory d;                                   // device copy of the local values
-  ::occa::memory partial;                             // per-block partial results of reductions, in double
+  ::occa::memory partial;                             // per-block partial results of reductions, max_blocks of 8 bytes
   PetscInt       padding                   = 0;       // entries of d past the local values, the caller's (VecOccaSetPadding())
   struct _VecOps host_ops                  = {};      // the VECSEQ/VECMPI operations, for the host path
   PetscErrorCode (*setops)(Vec, PetscBool) = nullptr; // fills v->ops for the device or the host
@@ -220,6 +223,35 @@ struct Impl {
 
   static T *HostArray(Vec v) noexcept { return *reinterpret_cast<T **>(v->data); }
 
+  // whether the host copy of v is its device memory, on a device the host addresses (VecOccaIsShared_Private())
+  static bool Aliased(Vec v) noexcept
+  {
+    auto *o = VecOccaCast<T>(v);
+
+    if constexpr (!IsScalar) return false;
+    else return o->d.isInitialized() && HostArray(v) == o->d.template ptr<T>();
+  }
+
+  // on a device whose memory the host addresses, the host copy of v becomes its device memory, so that moving values between them is a synchronization; a host array v does not own stays
+  static PetscErrorCode Alias(Vec v) noexcept
+  {
+    auto     *o   = VecOccaCast<T>(v);
+    auto     *seq = static_cast<Vec_Seq *>(v->data);
+    PetscBool shared;
+
+    PetscFunctionBegin;
+    if constexpr (IsScalar) {
+      PetscCall(VecOccaIsShared_Private(&shared));
+      if (shared && seq->array_allocated && seq->array == seq->array_allocated && !seq->unplacedarray) {
+        PetscCall(DeviceAllocate(v));
+        if (v->map->n) PetscCallCXX(o->d.copyFrom(seq->array, v->map->n));
+        PetscCall(PetscFree(seq->array_allocated));
+        PetscCallCXX(seq->array = o->d.template ptr<T>());
+      }
+    }
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
   static PetscErrorCode DeviceAllocate(Vec v) noexcept
   {
     auto           *o = VecOccaCast<T>(v);
@@ -240,12 +272,16 @@ struct Impl {
 
     PetscFunctionBegin;
     if (o->d.isInitialized() && o->d.length() < static_cast<std::size_t>(v->map->n + padding)) {
-      ::occa::memory old = o->d;
+      ::occa::memory old     = o->d;
+      const bool     aliased = Aliased(v);
 
       o->d       = ::occa::memory();
       o->padding = padding;
       PetscCall(DeviceAllocate(v));
-      if (v->map->n && (v->offloadmask == PETSC_OFFLOAD_GPU || v->offloadmask == PETSC_OFFLOAD_BOTH)) PetscCallCXX(o->d.copyFrom(old, v->map->n));
+      if (v->map->n && (aliased || v->offloadmask == PETSC_OFFLOAD_GPU || v->offloadmask == PETSC_OFFLOAD_BOTH)) PetscCallCXX(o->d.copyFrom(old, v->map->n));
+      if constexpr (IsScalar) {
+        if (aliased) PetscCallCXX(static_cast<Vec_Seq *>(v->data)->array = o->d.template ptr<T>());
+      }
     }
     o->padding = padding;
     PetscFunctionReturn(PETSC_SUCCESS);
@@ -269,6 +305,10 @@ struct Impl {
     if (v->offloadmask == PETSC_OFFLOAD_CPU || v->offloadmask == PETSC_OFFLOAD_UNALLOCATED) {
       const std::size_t bytes = static_cast<std::size_t>(v->map->n) * sizeof(T);
 
+      if (Aliased(v)) {
+        v->offloadmask = PETSC_OFFLOAD_BOTH;
+        PetscFunctionReturn(PETSC_SUCCESS);
+      }
       PetscCall(PetscLogEventBegin(VEC_OccaCopyToDevice, v, 0, 0, 0));
       if (bytes) PetscCallCXX(VecOccaCast<T>(v)->d.copyFrom(HostArray(v), v->map->n));
       PetscCall(PetscLogCpuToGpu(bytes));
@@ -284,6 +324,15 @@ struct Impl {
     if (v->offloadmask == PETSC_OFFLOAD_GPU) {
       const std::size_t bytes = static_cast<std::size_t>(v->map->n) * sizeof(T);
 
+      if (Aliased(v)) {
+        ::occa::device *dev;
+
+        // the host reads the device memory itself, once the kernels that write it are done
+        PetscCall(VecOccaGetDevice_Private(&dev));
+        PetscCallCXX(dev->finish());
+        v->offloadmask = PETSC_OFFLOAD_BOTH;
+        PetscFunctionReturn(PETSC_SUCCESS);
+      }
       PetscCall(PetscLogEventBegin(VEC_OccaCopyToHost, v, 0, 0, 0));
       if (bytes) PetscCallCXX(VecOccaCast<T>(v)->d.copyTo(HostArray(v), v->map->n));
       PetscCall(PetscLogGpuToCpu(bytes));
@@ -350,41 +399,64 @@ struct Impl {
     MIN
   };
 
-  // the per-block partial results of a reduction kernel, combined; the kernel's own arguments follow n and nb
-  template <typename... Args>
-  static PetscErrorCode Reduce(Vec v, const char *name, Combine combine, PetscReal *result, Args &&...args) noexcept
+  // the per-block partial results of type A of a reduction kernel, combined; the kernel's own arguments follow n and nb
+  template <typename A, typename... Args>
+  static PetscErrorCode ReduceAs(Vec v, const char *name, Combine combine, A *result, Args &&...args) noexcept
   {
+    static_assert(sizeof(A) <= 8, "a partial result has at most 8 bytes");
     auto           *o  = VecOccaCast<T>(v);
     const PetscInt  n  = v->map->n;
     PetscInt        nb = 0;
-    double          partial[max_blocks];
+    A               partial[max_blocks];
+    ::occa::memory  typed;
     ::occa::kernel  k;
     ::occa::device *dev;
-    PetscReal       r = 0.0;
+    A               r = 0;
 
     PetscFunctionBegin;
     if (n) {
       PetscCall(NumBlocks(n, &nb));
       if (!o->partial.isInitialized()) {
         PetscCall(VecOccaGetDevice_Private(&dev));
-        PetscCallCXX(o->partial = dev->malloc<double>(max_blocks));
+        PetscCallCXX(o->partial = dev->malloc<char>(max_blocks * 8));
       }
       PetscCall(Kernel(name, &k));
       PetscCall(PetscLogGpuTimeBegin());
-      PetscCallCXX(k(n, nb, std::forward<Args>(args)..., o->partial));
-      PetscCallCXX(o->partial.copyTo(partial, nb));
+      PetscCallCXX(typed = o->partial.cast(::occa::dtype::get<A>()));
+      PetscCallCXX(k(n, nb, std::forward<Args>(args)..., typed));
+      PetscCallCXX(typed.copyTo(partial, nb));
       PetscCall(PetscLogGpuTimeEnd());
-      PetscCall(PetscLogGpuToCpu(nb * sizeof(double)));
-      r = (PetscReal)partial[0];
+      PetscCall(PetscLogGpuToCpu(nb * sizeof(A)));
+      r = partial[0];
       for (PetscInt b = 1; b < nb; ++b) {
-        const PetscReal p = (PetscReal)partial[b];
-
-        if (combine == Combine::SUM) r += p;
-        else if (combine == Combine::MAX) r = PetscMax(r, p);
-        else r = PetscMin(r, p);
+        if (combine == Combine::SUM) r += partial[b];
+        else if (combine == Combine::MAX) r = PetscMax(r, partial[b]);
+        else r = PetscMin(r, partial[b]);
       }
     }
     *result = r;
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+
+  // a reduction in the device's accumulator, double or float (dacc in the kernels)
+  template <typename... Args>
+  static PetscErrorCode Reduce(Vec v, const char *name, Combine combine, PetscReal *result, Args &&...args) noexcept
+  {
+    PetscBool has_double;
+
+    PetscFunctionBegin;
+    PetscCall(VecOccaHasDouble_Private(&has_double));
+    if (has_double) {
+      double r;
+
+      PetscCall(ReduceAs<double>(v, name, combine, &r, std::forward<Args>(args)...));
+      *result = (PetscReal)r;
+    } else {
+      float r;
+
+      PetscCall(ReduceAs<float>(v, name, combine, &r, std::forward<Args>(args)...));
+      *result = (PetscReal)r;
+    }
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
@@ -540,32 +612,47 @@ struct Impl {
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
+  /*
+    The *AndMemType() pair hands out device memory where the host addresses it (VecOccaIsShared_Private()),
+    as host memory, and the host copy elsewhere: PETSc has no PetscSF for memory it was not built for
+  */
   static PetscErrorCode getarrayandmemtype(Vec v, PetscScalar **a, PetscMemType *mtype) noexcept
   {
     ::occa::memory m;
+    PetscBool      shared;
 
     PetscFunctionBegin;
-    PetscCall(DeviceReadWrite(v, &m));
-    PetscCallCXX(*a = m.ptr<T>());
-    if (mtype) PetscCall(VecOccaGetMemType_Private(mtype));
+    PetscCall(VecOccaIsShared_Private(&shared));
+    if (shared) {
+      PetscCall(DeviceReadWrite(v, &m));
+      PetscCallCXX(*a = m.ptr<T>());
+    } else PetscCall(getarray(v, a));
+    if (mtype) *mtype = PETSC_MEMTYPE_HOST;
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
   static PetscErrorCode restorearrayandmemtype(Vec v, PetscScalar **) noexcept
   {
+    PetscBool shared;
+
     PetscFunctionBegin;
-    v->offloadmask = PETSC_OFFLOAD_GPU;
+    PetscCall(VecOccaIsShared_Private(&shared));
+    v->offloadmask = shared ? PETSC_OFFLOAD_GPU : PETSC_OFFLOAD_CPU;
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
   static PetscErrorCode getarrayreadandmemtype(Vec v, const PetscScalar **a, PetscMemType *mtype) noexcept
   {
     ::occa::memory m;
+    PetscBool      shared;
 
     PetscFunctionBegin;
-    PetscCall(DeviceRead(v, &m));
-    PetscCallCXX(*a = m.ptr<T>());
-    if (mtype) PetscCall(VecOccaGetMemType_Private(mtype));
+    PetscCall(VecOccaIsShared_Private(&shared));
+    if (shared) {
+      PetscCall(DeviceRead(v, &m));
+      PetscCallCXX(*a = m.ptr<T>());
+    } else PetscCall(getarrayread(v, a));
+    if (mtype) *mtype = PETSC_MEMTYPE_HOST;
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
@@ -574,18 +661,25 @@ struct Impl {
   static PetscErrorCode getarraywriteandmemtype(Vec v, PetscScalar **a, PetscMemType *mtype) noexcept
   {
     ::occa::memory m;
+    PetscBool      shared;
 
     PetscFunctionBegin;
-    PetscCall(DeviceWrite(v, &m));
-    PetscCallCXX(*a = m.ptr<T>());
-    if (mtype) PetscCall(VecOccaGetMemType_Private(mtype));
+    PetscCall(VecOccaIsShared_Private(&shared));
+    if (shared) {
+      PetscCall(DeviceWrite(v, &m));
+      PetscCallCXX(*a = m.ptr<T>());
+    } else PetscCall(getarraywrite(v, a));
+    if (mtype) *mtype = PETSC_MEMTYPE_HOST;
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
   static PetscErrorCode restorearraywriteandmemtype(Vec v, PetscScalar **, PetscMemType *) noexcept
   {
+    PetscBool shared;
+
     PetscFunctionBegin;
-    v->offloadmask = PETSC_OFFLOAD_GPU;
+    PetscCall(VecOccaIsShared_Private(&shared));
+    v->offloadmask = shared ? PETSC_OFFLOAD_GPU : PETSC_OFFLOAD_CPU;
     PetscFunctionReturn(PETSC_SUCCESS);
   }
 
@@ -1139,20 +1233,29 @@ struct Impl {
   template <bool is_max>
   static PetscErrorCode MinMaxLocal(Vec x, PetscInt *idx, PetscReal *z) noexcept
   {
-    const double   init = is_max ? -PETSC_MAX_REAL : PETSC_MAX_REAL;
+    const char    *name    = is_max ? "vecocca_max" : "vecocca_min";
+    const Combine  combine = is_max ? Combine::MAX : Combine::MIN;
     ::occa::memory xd;
-    PetscReal      first;
+    PetscBool      has_double;
 
     PetscFunctionBegin;
     *z = is_max ? PETSC_MIN_REAL : PETSC_MAX_REAL;
     if (idx) *idx = -1;
     if (x->map->n) {
       PetscCall(DeviceRead(x, &xd));
-      PetscCall(Reduce(x, is_max ? "vecocca_max" : "vecocca_min", is_max ? Combine::MAX : Combine::MIN, z, init, xd));
-      if (idx) {
-        PetscCall(Reduce(x, "vecocca_indexof", Combine::MIN, &first, (T)*z, (double)x->map->n, xd));
-        *idx = (PetscInt)first;
+      PetscCall(VecOccaHasDouble_Private(&has_double));
+      if (has_double) {
+        double r;
+
+        PetscCall(ReduceAs<double>(x, name, combine, &r, is_max ? -DBL_MAX : DBL_MAX, xd));
+        *z = (PetscReal)r;
+      } else {
+        float r;
+
+        PetscCall(ReduceAs<float>(x, name, combine, &r, is_max ? -FLT_MAX : FLT_MAX, xd));
+        *z = (PetscReal)r;
       }
+      if (idx) PetscCall(ReduceAs<PetscInt>(x, "vecocca_indexof", Combine::MIN, idx, (T)*z, xd));
     }
     PetscFunctionReturn(PETSC_SUCCESS);
   }
@@ -1293,6 +1396,7 @@ struct Impl {
     v->offloadmask            = IsScalar ? PETSC_OFFLOAD_CPU : PETSC_OFFLOAD_UNALLOCATED;
     v->boundtocpu             = PETSC_FALSE;
     PetscCall(SetOps<I>(v, PETSC_FALSE));
+    PetscCall(Alias(v));
     if constexpr (!IsScalar) {
       // no array of PetscScalar: VecGetArray() and its kin generate an error
       v->petscnative = PETSC_FALSE;

@@ -17,10 +17,12 @@ namespace
 {
 
 /*
-  The kernels, in OKL. dfloat is the storage type, dscalar is PetscScalar, dint is PetscInt. A
-  reduction kernel takes the length n and the number of blocks nb, and writes one partial result per
-  block, accumulated in double, which the host combines. VECOCCA_REDUCE(TERM, COMBINE, INIT) starts
-  every accumulator at INIT, the identity of COMBINE.
+  The kernels, in OKL. dfloat is the storage type, dscalar is PetscScalar, dint is PetscInt and dacc
+  is the accumulator of reductions: double, or float on devices without double (VECOCCA_DOUBLE 0,
+  Metal), where the kernels that need double are left out. A reduction kernel takes the length n and
+  the number of blocks nb, and writes one partial result per block, which the host combines.
+  VECOCCA_REDUCE(ACC, TERM, COMBINE, INIT) starts every accumulator of type ACC at INIT, the identity
+  of COMBINE.
 
   The loops have two shapes, chosen by the device's memory (VecOccaGetKernel_Private()):
   - VECOCCA_CPU 0 (CUDA, HIP and other devices): BLOCK threads per block. Reductions stride over the
@@ -42,11 +44,11 @@ const char *okl_source = R"OKL(
   for (dint vecocca_b = 0; vecocca_b < CHUNKS; ++vecocca_b; @outer) \
     for (dint vecocca_t = 0; vecocca_t < 1; ++vecocca_t; @inner) \
       for (dint i = VECOCCA_START(vecocca_b, CHUNKS), vecocca_end = VECOCCA_START(vecocca_b + 1, CHUNKS); i < vecocca_end; ++i)
-#define VECOCCA_REDUCE(TERM, COMBINE, INIT) \
+#define VECOCCA_REDUCE(ACC, TERM, COMBINE, INIT) \
   for (dint b = 0; b < nb; ++b; @outer) { \
     for (dint t = 0; t < 1; ++t; @inner) { \
       const dint end = VECOCCA_START(b + 1, nb); \
-      double     a[VECOCCA_LANES], r = (INIT); \
+      ACC        a[VECOCCA_LANES], r = (INIT); \
       dint       i = VECOCCA_START(b, nb); \
       for (int k = 0; k < VECOCCA_LANES; ++k) a[k] = (INIT); \
       for (; i + VECOCCA_LANES <= end; i += VECOCCA_LANES) \
@@ -58,11 +60,11 @@ const char *okl_source = R"OKL(
   }
 #else
 #define VECOCCA_FOR(i) for (dint i = 0; i < n; ++i; @tile(BLOCK, @outer, @inner))
-#define VECOCCA_REDUCE(TERM, COMBINE, INIT) \
+#define VECOCCA_REDUCE(ACC, TERM, COMBINE, INIT) \
   for (dint b = 0; b < nb; ++b; @outer) { \
-    @shared double s[BLOCK]; \
+    @shared ACC s[BLOCK]; \
     for (dint t = 0; t < BLOCK; ++t; @inner) { \
-      double acc = (INIT); \
+      ACC acc = (INIT); \
       for (dint i = b * BLOCK + t; i < n; i += nb * BLOCK) acc = COMBINE(acc, TERM(i)); \
       s[t] = acc; \
     } \
@@ -117,55 +119,58 @@ const char *okl_source = R"OKL(
 @kernel void vecocca_reciprocal(const dint n, dfloat *x) {
   VECOCCA_FOR(i) x[i] = (x[i] == 0) ? 0 : 1 / x[i];
 }
-@kernel void vecocca_widen(const dint n, const dfloat *x, dscalar *y) {
-  VECOCCA_FOR(i) y[i] = (dscalar)x[i];
-}
-@kernel void vecocca_narrow(const dint n, const dscalar *x, dfloat *y) {
-  VECOCCA_FOR(i) y[i] = (dfloat)x[i];
-}
 @kernel void vecocca_abs(const dint n, dfloat *x) {
   VECOCCA_FOR(i) x[i] = (x[i] < 0) ? -x[i] : x[i];
 }
 @kernel void vecocca_pointwisedivide(const dint n, const dfloat *x, const dfloat *y, dfloat *w) {
   VECOCCA_FOR(i) w[i] = (y[i] == 0) ? 0 : x[i] / y[i];
 }
+#if VECOCCA_DOUBLE
+@kernel void vecocca_widen(const dint n, const dfloat *x, dscalar *y) {
+  VECOCCA_FOR(i) y[i] = (dscalar)x[i];
+}
+@kernel void vecocca_narrow(const dint n, const dscalar *x, dfloat *y) {
+  VECOCCA_FOR(i) y[i] = (dfloat)x[i];
+}
+#endif
 
-#define VECOCCA_DOT(i) ((double)x[i] * (double)y[i])
-#define VECOCCA_VALUE(i) ((double)x[i])
-#define VECOCCA_ABS(i) ((double)(x[i] < 0 ? -x[i] : x[i]))
-#define VECOCCA_SQUARE(i) ((double)x[i] * (double)x[i])
-@kernel void vecocca_dot(const dint n, const dint nb, const dfloat *x, const dfloat *y, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_DOT, VECOCCA_ADD, 0)
+#define VECOCCA_DOT(i) ((dacc)x[i] * (dacc)y[i])
+#define VECOCCA_VALUE(i) ((dacc)x[i])
+#define VECOCCA_ABS(i) ((dacc)(x[i] < 0 ? -x[i] : x[i]))
+#define VECOCCA_SQUARE(i) ((dacc)x[i] * (dacc)x[i])
+@kernel void vecocca_dot(const dint n, const dint nb, const dfloat *x, const dfloat *y, dacc *partial) {
+  VECOCCA_REDUCE(dacc, VECOCCA_DOT, VECOCCA_ADD, 0)
 }
-@kernel void vecocca_sum(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_VALUE, VECOCCA_ADD, 0)
+@kernel void vecocca_sum(const dint n, const dint nb, const dfloat *x, dacc *partial) {
+  VECOCCA_REDUCE(dacc, VECOCCA_VALUE, VECOCCA_ADD, 0)
 }
-@kernel void vecocca_norm1(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_ABS, VECOCCA_ADD, 0)
+@kernel void vecocca_norm1(const dint n, const dint nb, const dfloat *x, dacc *partial) {
+  VECOCCA_REDUCE(dacc, VECOCCA_ABS, VECOCCA_ADD, 0)
 }
-@kernel void vecocca_norm2(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_SQUARE, VECOCCA_ADD, 0)
+@kernel void vecocca_norm2(const dint n, const dint nb, const dfloat *x, dacc *partial) {
+  VECOCCA_REDUCE(dacc, VECOCCA_SQUARE, VECOCCA_ADD, 0)
 }
-@kernel void vecocca_norminf(const dint n, const dint nb, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_ABS, VECOCCA_MAX, 0)
+@kernel void vecocca_norminf(const dint n, const dint nb, const dfloat *x, dacc *partial) {
+  VECOCCA_REDUCE(dacc, VECOCCA_ABS, VECOCCA_MAX, 0)
 }
-// the largest and smallest value, from init (the smallest and largest real), and the first index with value (none, n, if there is none)
-@kernel void vecocca_max(const dint n, const dint nb, const double init, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_VALUE, VECOCCA_MAX, init)
+// the largest and smallest value, from init (the smallest and largest real), and the first index with value (n if there is none)
+@kernel void vecocca_max(const dint n, const dint nb, const dacc init, const dfloat *x, dacc *partial) {
+  VECOCCA_REDUCE(dacc, VECOCCA_VALUE, VECOCCA_MAX, init)
 }
-@kernel void vecocca_min(const dint n, const dint nb, const double init, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_VALUE, VECOCCA_MIN, init)
+@kernel void vecocca_min(const dint n, const dint nb, const dacc init, const dfloat *x, dacc *partial) {
+  VECOCCA_REDUCE(dacc, VECOCCA_VALUE, VECOCCA_MIN, init)
 }
-#define VECOCCA_INDEX_OF(i) (x[i] == value ? i : none)
-@kernel void vecocca_indexof(const dint n, const dint nb, const dfloat value, const double none, const dfloat *x, double *partial) {
-  VECOCCA_REDUCE(VECOCCA_INDEX_OF, VECOCCA_MIN, none)
+#define VECOCCA_INDEX_OF(i) (x[i] == value ? i : n)
+@kernel void vecocca_indexof(const dint n, const dint nb, const dfloat value, const dfloat *x, dint *partial) {
+  VECOCCA_REDUCE(dint, VECOCCA_INDEX_OF, VECOCCA_MIN, n)
 }
 )OKL";
 
 struct OccaState {
   ::occa::device                                  device;
   std::unordered_map<std::string, ::occa::kernel> kernels;
-  PetscInt                                        chunks = 0; // pieces of a vector in the CPU shape of the kernels, 0 for the GPU shape
+  PetscInt                                        chunks     = 0;          // pieces of a vector in the CPU shape of the kernels, 0 for the GPU shape
+  PetscBool                                       has_double = PETSC_TRUE; // whether the kernels may use double; Metal has none
 };
 
 OccaState *state            = nullptr;
@@ -185,19 +190,37 @@ PetscErrorCode VecOccaGetState_Private(OccaState **s)
   PetscFunctionBegin;
   if (!state) {
     PetscDeviceContext dctx;
-    ::occa::stream     stream;
+    PetscBool          gpu_shape = PETSC_FALSE, no_double = PETSC_FALSE;
 
     PetscCall(PetscDeviceContextGetCurrentContextAssertType_Internal(&dctx, PETSC_DEVICE_OCCA));
     PetscCallCXX(state = new OccaState());
     PetscCall(PetscDeviceContextGetOCCADevice(dctx, &state->device));
-    PetscCall(PetscDeviceContextGetOCCAStream(dctx, &stream));
-    PetscCallCXX(state->device.setStream(stream));
     // Serial runs one piece; OpenMP splits the pieces among its threads
     if (state->device.mode() == "Serial") state->chunks = 1;
     else if (state->device.mode() == "OpenMP") state->chunks = Impl<PetscScalar>::max_blocks;
+    state->has_double = state->device.mode() == "Metal" ? PETSC_FALSE : PETSC_TRUE;
+    // test the GPU shape of the kernels, and the kernels of a device without double, on a CPU device
+    PetscCall(PetscOptionsGetBool(NULL, NULL, "-vec_occa_gpu_shape", &gpu_shape, NULL));
+    PetscCall(PetscOptionsGetBool(NULL, NULL, "-vec_occa_no_double", &no_double, NULL));
+    if (gpu_shape) state->chunks = 0;
+    if (no_double) state->has_double = PETSC_FALSE;
     PetscCall(PetscInfo(NULL, "VECOCCA uses the OCCA device of PetscDeviceContext %s, mode %s\n", ((PetscObject)dctx)->name, state->device.mode().c_str()));
   }
   *s = state;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// the state, its device set to the stream of the current PetscDeviceContext, so that VECOCCA's work is ordered with the other work there
+PetscErrorCode VecOccaGetStateOnCurrentStream_Private(OccaState **s)
+{
+  PetscDeviceContext dctx;
+  ::occa::stream     stream;
+
+  PetscFunctionBegin;
+  PetscCall(VecOccaGetState_Private(s));
+  PetscCall(PetscDeviceContextGetCurrentContextAssertType_Internal(&dctx, PETSC_DEVICE_OCCA));
+  PetscCall(PetscDeviceContextGetOCCAStream(dctx, &stream));
+  if (!((*s)->device.getStream() == stream)) PetscCallCXX((*s)->device.setStream(stream));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -208,7 +231,7 @@ PetscErrorCode Petsc::vec::occa::VecOccaGetDevice_Private(::occa::device **devic
   OccaState *s;
 
   PetscFunctionBegin;
-  PetscCall(VecOccaGetState_Private(&s));
+  PetscCall(VecOccaGetStateOnCurrentStream_Private(&s));
   *device = &s->device;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -219,15 +242,22 @@ PetscErrorCode Petsc::vec::occa::VecOccaGetKernel_Private(const char *name, cons
   std::string key;
 
   PetscFunctionBegin;
-  PetscCall(VecOccaGetState_Private(&s));
+  PetscCall(VecOccaGetStateOnCurrentStream_Private(&s));
   PetscCallCXX(key = std::string(name) + ":" + scalar);
   auto it = s->kernels.find(key);
   if (it == s->kernels.end()) {
     ::occa::json props;
 
+    PetscCheck(s->has_double || (std::string(scalar) != "double" && std::string(name) != "vecocca_widen" && std::string(name) != "vecocca_narrow"), PETSC_COMM_SELF, PETSC_ERR_SUP, "OCCA mode %s has no double: use -vec_type occasingle or a host vector",
+               s->device.mode().c_str());
     PetscCallCXX(props["defines/dfloat"] = scalar);
     PetscCallCXX(props["defines/dscalar"] = ScalarName<PetscScalar>::value);
-    PetscCallCXX(props["defines/dint"] = sizeof(PetscInt) == 8 ? "long long" : "int");
+    PetscCallCXX(props["defines/dacc"] = s->has_double ? "double" : "float");
+    PetscCallCXX(props["defines/VECOCCA_DOUBLE"] = s->has_double ? 1 : 0);
+    // Metal has long, not long long
+    PetscCallCXX(props["defines/dint"] = sizeof(PetscInt) == 8 ? (s->device.mode() == "Metal" ? "long" : "long long") : "int");
+    // Metal compiles with fast math by default, which drops NaN and Inf and divides approximately
+    if (s->device.mode() == "Metal") PetscCallCXX(props["compiler_flags"] = "-fno-fast-math");
     PetscCallCXX(props["defines/BLOCK"] = Impl<PetscScalar>::block);
     PetscCallCXX(props["defines/VECOCCA_CPU"] = s->chunks > 0 ? 1 : 0);
     PetscCallCXX(props["defines/CHUNKS"] = s->chunks);
@@ -248,7 +278,18 @@ PetscErrorCode Petsc::vec::occa::VecOccaGetChunks_Private(PetscInt *chunks)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-PetscErrorCode Petsc::vec::occa::VecOccaGetMemType_Private(PetscMemType *mtype)
+PetscErrorCode Petsc::vec::occa::VecOccaHasDouble_Private(PetscBool *has_double)
+{
+  OccaState *s;
+
+  PetscFunctionBegin;
+  PetscCall(VecOccaGetState_Private(&s));
+  *has_double = s->has_double;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// Serial and OpenMP run on the host; Metal on Apple silicon shares the host memory (the buffer contents are host pointers)
+PetscErrorCode Petsc::vec::occa::VecOccaIsShared_Private(PetscBool *shared)
 {
   OccaState  *s;
   std::string mode;
@@ -256,10 +297,7 @@ PetscErrorCode Petsc::vec::occa::VecOccaGetMemType_Private(PetscMemType *mtype)
   PetscFunctionBegin;
   PetscCall(VecOccaGetState_Private(&s));
   PetscCallCXX(mode = s->device.mode());
-  if (mode == "Serial" || mode == "OpenMP") *mtype = PETSC_MEMTYPE_HOST;
-  else if (mode == "CUDA") *mtype = PETSC_MEMTYPE_CUDA;
-  else if (mode == "HIP") *mtype = PETSC_MEMTYPE_HIP;
-  else SETERRQ(PETSC_COMM_SELF, PETSC_ERR_SUP, "VECOCCA does not know the memory type of OCCA mode %s", mode.c_str());
+  *shared = (PetscBool)(mode == "Serial" || mode == "OpenMP" || mode == "Metal");
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -296,7 +334,9 @@ PetscErrorCode Petsc::vec::occa::VecOccaInitializePackage_Private(void)
 
    Options Database Keys:
 +  -vec_type seqocca      - sets the vector type to `VECSEQOCCA` during a call to `VecSetFromOptions()`
--  -device_occa_mode mode - the OCCA mode of the `PETSC_DEVICE_OCCA` device, for example Serial or OpenMP
+.  -device_occa_mode mode - the OCCA mode of the `PETSC_DEVICE_OCCA` device, for example Serial or OpenMP
+.  -vec_occa_gpu_shape    - run the kernels in their GPU shape (blocks of threads, shared-memory reductions) also on a CPU mode, to test them
+-  -vec_occa_no_double    - build the kernels as for a device without `double` (Metal) also on a CPU mode, to test them
 
    Level: beginner
 
@@ -306,6 +346,9 @@ PetscErrorCode Petsc::vec::occa::VecOccaInitializePackage_Private(void)
    kernels. Every other operation runs on the host by declaration, in `include/petsc/private/vecoccaimpl.hpp`,
    and is logged as `VecOccaHost_<op>` in `-log_view`, next to the copies `VecOccaCopyTo` and
    `VecOccaCopyFrom`.
+
+   The Metal mode has no `double`, so `VECSEQOCCA` is not available there with a double `PetscScalar`.
+   `VECSEQOCCASINGLE` is, and its reductions accumulate in `float`.
 
 .seealso: [](ch_vectors), `VecCreate()`, `VecSetType()`, `VecSetFromOptions()`, `VECOCCA`, `VECMPIOCCA`, `VECSEQ`, `VecOccaGetMemory()`
 M*/
