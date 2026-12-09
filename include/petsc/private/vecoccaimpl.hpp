@@ -153,6 +153,8 @@ PETSC_INTERN PetscErrorCode VecOccaHasDouble_Private(PetscBool *);
 PETSC_INTERN PetscErrorCode VecOccaIsShared_Private(PetscBool *);
 PETSC_INTERN PetscErrorCode VecOccaCopyCast_Private(Vec, Vec);
 PETSC_INTERN PetscInt       VecOccaSubVectorStateId;
+PETSC_INTERN PetscBool      VecOccaDFIs_Private(Vec);
+PETSC_INTERN PetscErrorCode VecOccaDFGetMemory_Private(Vec, ::occa::memory *);
 
 // The OCCA type name of T, used as dfloat in the kernels
 template <typename T>
