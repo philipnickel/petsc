@@ -726,7 +726,8 @@ PETSC_EXTERN const char *const PetscCopyModes[];
 .   `PETSC_PRECISION___FP16`      - half precision (IEEE FP16)
 .   `PETSC_PRECISION_SINGLE`      - single precision
 .   `PETSC_PRECISION_DOUBLE`      - double precision
--   `PETSC_PRECISION___FLOAT128`  - quadruple precision (__float128)
+.   `PETSC_PRECISION___FLOAT128`  - quadruple precision (__float128)
+-   `PETSC_PRECISION_DOUBLEFLOAT` - emulated double precision, the unevaluated sum of two single precision values
 
     Level: intermediate
 
@@ -737,12 +738,13 @@ PETSC_EXTERN const char *const PetscCopyModes[];
 E*/
 
 typedef enum {
-  PETSC_PRECISION_INVALID    = 0,
-  PETSC_PRECISION_BFLOAT16   = 1,
-  PETSC_PRECISION___FP16     = 2,
-  PETSC_PRECISION_SINGLE     = 3,
-  PETSC_PRECISION_DOUBLE     = 4,
-  PETSC_PRECISION___FLOAT128 = 5
+  PETSC_PRECISION_INVALID     = 0,
+  PETSC_PRECISION_BFLOAT16    = 1,
+  PETSC_PRECISION___FP16      = 2,
+  PETSC_PRECISION_SINGLE      = 3,
+  PETSC_PRECISION_DOUBLE      = 4,
+  PETSC_PRECISION___FLOAT128  = 5,
+  PETSC_PRECISION_DOUBLEFLOAT = 6
 } PetscPrecision;
 
 // The precision of PetscScalar and PetscReal

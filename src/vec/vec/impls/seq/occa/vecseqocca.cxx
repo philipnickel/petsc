@@ -494,7 +494,7 @@ static PetscErrorCode VecOccaCheck_Private(Vec v)
 {
   PetscFunctionBegin;
   PetscValidHeaderSpecific(v, VEC_CLASSID, 1);
-  PetscCheck(Impl<PetscScalar>::IsOcca(v) || Impl<float>::IsOcca(v), PetscObjectComm((PetscObject)v), PETSC_ERR_ARG_WRONG, "Vector of type %s is not a VECOCCA or VECOCCASINGLE", ((PetscObject)v)->type_name);
+  PetscCheck(Impl<PetscScalar>::IsOcca(v) || Impl<float>::IsOcca(v) || VecOccaDFIs_Private(v), PetscObjectComm((PetscObject)v), PETSC_ERR_ARG_WRONG, "Vector of type %s is not a VECOCCA, VECOCCASINGLE or VECSEQOCCADF", ((PetscObject)v)->type_name);
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -540,7 +540,7 @@ PetscErrorCode VecOccaGetDevice(occa::device *device)
   Notes:
   Restore it with `VecOccaRestoreMemory()`, which marks the device copy as the valid one.
 
-  The memory holds `PetscScalar` for a `VECOCCA` and `float` for a `VECOCCASINGLE`.
+  The memory holds `PetscScalar` for a `VECOCCA`, `float` for a `VECOCCASINGLE`, and 2n `float`s, the pairs (hi, lo), for a `VECSEQOCCADF`.
 
 .seealso: [](ch_vectors), `VECOCCA`, `VecOccaRestoreMemory()`, `VecOccaGetMemoryRead()`, `VecOccaGetMemoryWrite()`, `VecGetArrayAndMemType()`
 @*/
@@ -549,7 +549,8 @@ PetscErrorCode VecOccaGetMemory(Vec v, occa::memory *m)
   PetscFunctionBegin;
   PetscCall(VecOccaCheck_Private(v));
   PetscAssertPointer(m, 2);
-  if (Impl<float>::IsOcca(v)) PetscCall(Impl<float>::DeviceReadWrite(v, m));
+  if (VecOccaDFIs_Private(v)) PetscCall(VecOccaDFGetMemory_Private(v, m));
+  else if (Impl<float>::IsOcca(v)) PetscCall(Impl<float>::DeviceReadWrite(v, m));
   else PetscCall(Impl<PetscScalar>::DeviceReadWrite(v, m));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -597,7 +598,8 @@ PetscErrorCode VecOccaGetMemoryRead(Vec v, occa::memory *m)
   PetscFunctionBegin;
   PetscCall(VecOccaCheck_Private(v));
   PetscAssertPointer(m, 2);
-  if (Impl<float>::IsOcca(v)) PetscCall(Impl<float>::DeviceRead(v, m));
+  if (VecOccaDFIs_Private(v)) PetscCall(VecOccaDFGetMemory_Private(v, m));
+  else if (Impl<float>::IsOcca(v)) PetscCall(Impl<float>::DeviceRead(v, m));
   else PetscCall(Impl<PetscScalar>::DeviceRead(v, m));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -643,7 +645,8 @@ PetscErrorCode VecOccaGetMemoryWrite(Vec v, occa::memory *m)
   PetscFunctionBegin;
   PetscCall(VecOccaCheck_Private(v));
   PetscAssertPointer(m, 2);
-  if (Impl<float>::IsOcca(v)) PetscCall(Impl<float>::DeviceWrite(v, m));
+  if (VecOccaDFIs_Private(v)) PetscCall(VecOccaDFGetMemory_Private(v, m));
+  else if (Impl<float>::IsOcca(v)) PetscCall(Impl<float>::DeviceWrite(v, m));
   else PetscCall(Impl<PetscScalar>::DeviceWrite(v, m));
   PetscFunctionReturn(PETSC_SUCCESS);
 }

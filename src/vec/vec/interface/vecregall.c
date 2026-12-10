@@ -21,6 +21,7 @@ PETSC_EXTERN PetscErrorCode VecCreate_Occa(Vec);
 PETSC_EXTERN PetscErrorCode VecCreate_SeqOccaSingle(Vec);
 PETSC_EXTERN PetscErrorCode VecCreate_MPIOccaSingle(Vec);
 PETSC_EXTERN PetscErrorCode VecCreate_OccaSingle(Vec);
+PETSC_EXTERN PetscErrorCode VecCreate_SeqOccaDF(Vec);
 #endif
 
 PetscBool VecRegisterAllCalled = PETSC_FALSE;
@@ -66,6 +67,7 @@ PetscErrorCode VecRegisterAll(void)
   PetscCall(VecRegister(VECSEQOCCASINGLE, VecCreate_SeqOccaSingle));
   PetscCall(VecRegister(VECMPIOCCASINGLE, VecCreate_MPIOccaSingle));
   PetscCall(VecRegister(VECOCCASINGLE, VecCreate_OccaSingle));
+  PetscCall(VecRegister(VECSEQOCCADF, VecCreate_SeqOccaDF));
 #endif
 #if PetscDefined(HAVE_HIP)
   PetscCall(VecRegister(VECSEQHIP, VecCreate_SeqHIP));

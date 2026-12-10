@@ -117,6 +117,7 @@ typedef const char *VecType;
 #define VECSEQOCCASINGLE "seqoccasingle"
 #define VECMPIOCCASINGLE "mpioccasingle"
 #define VECOCCASINGLE    "occasingle" /* seqoccasingle on one process and mpioccasingle on multiple */
+#define VECSEQOCCADF     "seqoccadf"
 
 /* Dynamic creation and loading functions */
 PETSC_EXTERN PetscErrorCode VecScatterSetType(VecScatter, VecScatterType);
