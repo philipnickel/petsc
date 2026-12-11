@@ -371,12 +371,19 @@ DEF_IntegerType(SignedChar, 1, 1) DEF_IntegerType(SignedChar, 2, 1) DEF_IntegerT
 DEF_IntegerType(UnsignedChar, 1, 1) DEF_IntegerType(UnsignedChar, 2, 1) DEF_IntegerType(UnsignedChar, 4, 1) DEF_IntegerType(UnsignedChar, 8, 1) DEF_IntegerType(UnsignedChar, 1, 0) DEF_IntegerType(UnsignedChar, 2, 0) DEF_IntegerType(UnsignedChar, 4, 0) DEF_IntegerType(UnsignedChar, 8, 0)
 
   DEF_RealType(PetscReal, 1, 1) DEF_RealType(PetscReal, 2, 1) DEF_RealType(PetscReal, 4, 1) DEF_RealType(PetscReal, 8, 1) DEF_RealType(PetscReal, 1, 0) DEF_RealType(PetscReal, 2, 0) DEF_RealType(PetscReal, 4, 0) DEF_RealType(PetscReal, 8, 0)
+/* MPI_FLOAT and MPI_DOUBLE get the same routines as PetscReal when they are not PetscReal, for mixed-precision codes */
+#if !PetscDefined(USE_REAL_SINGLE)
+    DEF_RealType(float, 1, 1) DEF_RealType(float, 2, 1) DEF_RealType(float, 4, 1) DEF_RealType(float, 8, 1) DEF_RealType(float, 1, 0) DEF_RealType(float, 2, 0) DEF_RealType(float, 4, 0) DEF_RealType(float, 8, 0)
+#endif
+#if !PetscDefined(USE_REAL_DOUBLE)
+      DEF_RealType(double, 1, 1) DEF_RealType(double, 2, 1) DEF_RealType(double, 4, 1) DEF_RealType(double, 8, 1) DEF_RealType(double, 1, 0) DEF_RealType(double, 2, 0) DEF_RealType(double, 4, 0) DEF_RealType(double, 8, 0)
+#endif
 #if PetscDefined(HAVE_COMPLEX)
-    DEF_ComplexType(PetscComplex, 1, 1) DEF_ComplexType(PetscComplex, 2, 1) DEF_ComplexType(PetscComplex, 4, 1) DEF_ComplexType(PetscComplex, 8, 1) DEF_ComplexType(PetscComplex, 1, 0) DEF_ComplexType(PetscComplex, 2, 0) DEF_ComplexType(PetscComplex, 4, 0) DEF_ComplexType(PetscComplex, 8, 0)
+        DEF_ComplexType(PetscComplex, 1, 1) DEF_ComplexType(PetscComplex, 2, 1) DEF_ComplexType(PetscComplex, 4, 1) DEF_ComplexType(PetscComplex, 8, 1) DEF_ComplexType(PetscComplex, 1, 0) DEF_ComplexType(PetscComplex, 2, 0) DEF_ComplexType(PetscComplex, 4, 0) DEF_ComplexType(PetscComplex, 8, 0)
 #endif
 
 #define PairType(Type1, Type2) Type1##_##Type2
-      typedef struct {
+          typedef struct {
   int u;
   int i;
 } PairType(int, int);
@@ -514,6 +521,12 @@ PetscErrorCode PetscSFLinkSetUp_Host(PetscSF sf, PetscSFLink link, MPI_Datatype 
 #if PetscDefined(HAVE_COMPLEX)
   PetscInt nPetscComplex = 0;
 #endif
+#if !PetscDefined(USE_REAL_SINGLE)
+  PetscInt nFloat = 0;
+#endif
+#if !PetscDefined(USE_REAL_DOUBLE)
+  PetscInt nDouble = 0;
+#endif
 
   PetscFunctionBegin;
   PetscCall(MPIPetsc_Type_compare_contig(unit, MPI_SIGNED_CHAR, &nSignedChar));
@@ -522,6 +535,12 @@ PetscErrorCode PetscSFLinkSetUp_Host(PetscSF sf, PetscSFLink link, MPI_Datatype 
   PetscCall(MPIPetsc_Type_compare_contig(unit, MPI_INT, &nInt));
   PetscCall(MPIPetsc_Type_compare_contig(unit, MPIU_INT, &nPetscInt));
   PetscCall(MPIPetsc_Type_compare_contig(unit, MPIU_REAL, &nPetscReal));
+#if !PetscDefined(USE_REAL_SINGLE)
+  PetscCall(MPIPetsc_Type_compare_contig(unit, MPI_FLOAT, &nFloat));
+#endif
+#if !PetscDefined(USE_REAL_DOUBLE)
+  PetscCall(MPIPetsc_Type_compare_contig(unit, MPI_DOUBLE, &nDouble));
+#endif
 #if PetscDefined(HAVE_COMPLEX)
   PetscCall(MPIPetsc_Type_compare_contig(unit, MPIU_COMPLEX, &nPetscComplex));
 #endif
@@ -562,6 +581,42 @@ PetscErrorCode PetscSFLinkSetUp_Host(PetscSF sf, PetscSFLink link, MPI_Datatype 
       link->isbuiltin = PETSC_TRUE;
       link->unit      = MPIU_REAL;
     }
+#if !PetscDefined(USE_REAL_SINGLE)
+  } else if (nFloat) {
+    if (nFloat == 8) PackInit_RealType_float_8_1(link);
+    else if (nFloat % 8 == 0) PackInit_RealType_float_8_0(link);
+    else if (nFloat == 4) PackInit_RealType_float_4_1(link);
+    else if (nFloat % 4 == 0) PackInit_RealType_float_4_0(link);
+    else if (nFloat == 2) PackInit_RealType_float_2_1(link);
+    else if (nFloat % 2 == 0) PackInit_RealType_float_2_0(link);
+    else if (nFloat == 1) PackInit_RealType_float_1_1(link);
+    else if (nFloat % 1 == 0) PackInit_RealType_float_1_0(link);
+    link->bs        = nFloat;
+    link->unitbytes = nFloat * sizeof(float);
+    link->basicunit = MPI_FLOAT;
+    if (link->bs == 1) {
+      link->isbuiltin = PETSC_TRUE;
+      link->unit      = MPI_FLOAT;
+    }
+#endif
+#if !PetscDefined(USE_REAL_DOUBLE)
+  } else if (nDouble) {
+    if (nDouble == 8) PackInit_RealType_double_8_1(link);
+    else if (nDouble % 8 == 0) PackInit_RealType_double_8_0(link);
+    else if (nDouble == 4) PackInit_RealType_double_4_1(link);
+    else if (nDouble % 4 == 0) PackInit_RealType_double_4_0(link);
+    else if (nDouble == 2) PackInit_RealType_double_2_1(link);
+    else if (nDouble % 2 == 0) PackInit_RealType_double_2_0(link);
+    else if (nDouble == 1) PackInit_RealType_double_1_1(link);
+    else if (nDouble % 1 == 0) PackInit_RealType_double_1_0(link);
+    link->bs        = nDouble;
+    link->unitbytes = nDouble * sizeof(double);
+    link->basicunit = MPI_DOUBLE;
+    if (link->bs == 1) {
+      link->isbuiltin = PETSC_TRUE;
+      link->unit      = MPI_DOUBLE;
+    }
+#endif
   } else if (nPetscInt) {
     if (nPetscInt == 8) PackInit_IntegerType_PetscInt_8_1(link);
     else if (nPetscInt % 8 == 0) PackInit_IntegerType_PetscInt_8_0(link);
