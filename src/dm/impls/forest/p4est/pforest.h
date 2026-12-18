@@ -711,6 +711,101 @@ static PetscErrorCode DMPforestComputeOverlappingRanks(PetscMPIInt size, PetscMP
     #pragma GCC diagnostic pop
   #endif
 
+static int pforest_partition_weight(p4est_t *p4est, p4est_topidx_t which_tree, p4est_quadrant_t *quadrant)
+{
+  const int    *weights = (const int *)p4est->user_pointer;
+  p4est_tree_t *tree    = &(((p4est_tree_t *)p4est->trees->array)[which_tree]);
+
+  return weights[tree->quadrants_offset + (quadrant - (p4est_quadrant_t *)tree->quadrants.array)];
+}
+
+/* p4est takes integer weights: the largest real weight maps to this */
+  #define PFOREST_WEIGHT_SCALE 65536
+
+  #define DMPforestComputePartitionWeights _append_pforest(DMPforestComputePartitionWeights)
+/* Weight of a quadrant: its cell weight in adaptFrom (refined: the parent's, coarsened: the children's mean) times weightsFactor^level */
+static PetscErrorCode DMPforestComputePartitionWeights(DM dm, DM adaptFrom, const PetscReal cellWeights[], int **partWeights)
+{
+  DM_Forest         *forest   = (DM_Forest *)dm->data;
+  DM_Forest_pforest *pforest  = (DM_Forest_pforest *)forest->data;
+  p4est_t           *p4est    = pforest->forest;
+  PetscInt           numQuads = (PetscInt)p4est->local_num_quadrants, q;
+  PetscReal         *weights, factor = forest->weightsFactor, maxWeight = 0.;
+  int               *iweights;
+  p4est_topidx_t     t, flt = p4est->first_local_tree, llt = p4est->last_local_tree;
+
+  PetscFunctionBegin;
+  PetscCall(PetscMalloc1(numQuads, &weights));
+  for (q = 0; q < numQuads; q++) weights[q] = 1.;
+  if (cellWeights) {
+    DM_Forest_pforest *apforest    = (DM_Forest_pforest *)((DM_Forest *)adaptFrom->data)->data;
+    const PetscReal   *fromWeights = cellWeights + PetscMax(apforest->cLocalStart, 0);
+
+    for (t = flt; t <= llt; t++) {
+      p4est_tree_t     *treeFrom = &(((p4est_tree_t *)apforest->forest->trees->array)[t]);
+      p4est_tree_t     *treeTo   = &(((p4est_tree_t *)p4est->trees->array)[t]);
+      PetscInt          numFrom  = (PetscInt)treeFrom->quadrants.elem_count;
+      PetscInt          numTo    = (PetscInt)treeTo->quadrants.elem_count;
+      PetscInt          offFrom  = (PetscInt)treeFrom->quadrants_offset;
+      PetscInt          offTo    = (PetscInt)treeTo->quadrants_offset;
+      PetscInt          from = 0, to = 0, children = 0;
+      PetscReal         sum       = 0.;
+      p4est_quadrant_t *quadsFrom = (p4est_quadrant_t *)treeFrom->quadrants.array;
+      p4est_quadrant_t *quadsTo   = (p4est_quadrant_t *)treeTo->quadrants.array;
+
+      while (from < numFrom && to < numTo) {
+        p4est_quadrant_t *quadFrom = &quadsFrom[from];
+        p4est_quadrant_t *quadTo   = &quadsTo[to];
+        p4est_quadrant_t  lastDesc;
+        int               isAncestor, isLast;
+
+        if (quadFrom->level == quadTo->level) {
+          weights[offTo + to++] = fromWeights[offFrom + from++];
+          continue;
+        }
+        PetscCallP4estReturn(isAncestor, p4est_quadrant_is_ancestor, quadFrom, quadTo);
+        if (isAncestor) {
+          weights[offTo + to++] = fromWeights[offFrom + from];
+          PetscCallP4est(p4est_quadrant_last_descendant, quadFrom, &lastDesc, quadTo->level);
+          PetscCallP4estReturn(isLast, p4est_quadrant_is_equal, quadTo, &lastDesc);
+          if (isLast) from++;
+        } else {
+          sum += fromWeights[offFrom + from++];
+          children++;
+          PetscCallP4est(p4est_quadrant_last_descendant, quadTo, &lastDesc, quadFrom->level);
+          PetscCallP4estReturn(isLast, p4est_quadrant_is_equal, quadFrom, &lastDesc);
+          if (isLast) {
+            weights[offTo + to++] = sum / children;
+            sum                   = 0.;
+            children              = 0;
+          }
+        }
+      }
+    }
+  }
+  for (t = flt; t <= llt; t++) {
+    p4est_tree_t     *tree = &(((p4est_tree_t *)p4est->trees->array)[t]);
+    PetscInt          num = (PetscInt)tree->quadrants.elem_count, off = (PetscInt)tree->quadrants_offset, i;
+    p4est_quadrant_t *quads = (p4est_quadrant_t *)tree->quadrants.array;
+
+    for (i = 0; i < num; i++) {
+      if (factor != 1.) weights[off + i] *= PetscPowRealInt(factor, quads[i].level);
+      PetscCheck(weights[off + i] >= 0., PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, "Cell weights must be nonnegative, not %g", (double)weights[off + i]);
+      maxWeight = PetscMax(maxWeight, weights[off + i]);
+    }
+  }
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &maxWeight, 1, MPIU_REAL, MPIU_MAX, PetscObjectComm((PetscObject)dm)));
+  PetscCall(PetscMalloc1(numQuads, &iweights));
+  for (q = 0; q < numQuads; q++) {
+    if (maxWeight == 0.) iweights[q] = 1;
+    else if (weights[q] == 0.) iweights[q] = 0;
+    else iweights[q] = PetscMax(1, (int)(weights[q] / maxWeight * PFOREST_WEIGHT_SCALE + 0.5));
+  }
+  PetscCall(PetscFree(weights));
+  *partWeights = iweights;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 static PetscErrorCode DMPforestGetPlex(DM, DM *);
 
   #define DMSetUp_pforest _append_pforest(DMSetUp)
@@ -1119,19 +1214,28 @@ static PetscErrorCode DMSetUp_pforest(DM dm)
 
   { /* repartitioning and overlap */
     PetscMPIInt size, rank;
+    PetscReal  *cellWeights = NULL;
 
     PetscCallMPI(MPI_Comm_size(PetscObjectComm((PetscObject)dm), &size));
     PetscCallMPI(MPI_Comm_rank(PetscObjectComm((PetscObject)dm), &rank));
-    if (size > 1 && (pforest->partition_for_coarsening || forest->cellWeights || forest->weightCapacity != 1. || forest->weightsFactor != 1.)) {
+    if (adaptFrom) PetscCall(DMForestGetCellWeights(adaptFrom, &cellWeights));
+    if (size > 1 && (pforest->partition_for_coarsening || cellWeights || forest->weightCapacity != 1. || forest->weightsFactor != 1.)) {
       PetscBool      copyForest  = PETSC_FALSE;
       p4est_t       *forest_copy = NULL;
       p4est_gloidx_t shipped     = 0;
+      int           *partWeights = NULL;
 
       if (preCoarseToFine || coarseToPreFine) copyForest = PETSC_TRUE;
       if (copyForest) PetscCallP4estReturn(forest_copy, p4est_copy, pforest->forest, 0);
 
-      PetscCheck(!forest->cellWeights && forest->weightCapacity == 1. && forest->weightsFactor == 1., PetscObjectComm((PetscObject)dm), PETSC_ERR_PLIB, "Non-uniform partition cases not implemented yet");
-      PetscCallP4estReturn(shipped, p4est_partition_ext, pforest->forest, (int)pforest->partition_for_coarsening, NULL);
+      PetscCheck(forest->weightCapacity == 1., PetscObjectComm((PetscObject)dm), PETSC_ERR_SUP, "Non-uniform weight capacity not implemented yet");
+      if (cellWeights || forest->weightsFactor != 1.) {
+        PetscCall(DMPforestComputePartitionWeights(dm, adaptFrom, cellWeights, &partWeights));
+        pforest->forest->user_pointer = (void *)partWeights;
+        PetscCallP4estReturn(shipped, p4est_partition_ext, pforest->forest, (int)pforest->partition_for_coarsening, pforest_partition_weight);
+        pforest->forest->user_pointer = (void *)dm;
+        PetscCall(PetscFree(partWeights));
+      } else PetscCallP4estReturn(shipped, p4est_partition_ext, pforest->forest, (int)pforest->partition_for_coarsening, NULL);
       if (shipped) ctx.anyChange = PETSC_TRUE;
       if (forest_copy) {
         if (preCoarseToFine || coarseToPreFine) {

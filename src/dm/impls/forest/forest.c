@@ -210,6 +210,7 @@ static PetscErrorCode DMDestroy_Forest(DM dm)
   PetscCall(DMDestroy(&forest->base));
   PetscCall(DMDestroy(&forest->adapt));
   PetscCall(PetscFree(forest->topology));
+  if (forest->cellWeightsCopyMode == PETSC_OWN_POINTER) PetscCall(PetscFree(forest->cellWeights));
   PetscCall(PetscFree(forest));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1434,7 +1435,12 @@ PetscErrorCode DMForestGetAdaptivityLabel(DM dm, DMLabel *adaptLabel)
 
   Level: advanced
 
-.seealso: `DM`, `DMFOREST`, `DMForestGetCellWeights()`, `DMForestSetWeightCapacity()`
+  Note:
+  A forest that adapts from this one (see `DMForestTemplate()` and `DMForestSetAdaptivityForest()`) partitions its
+  cells so that each process owns about the same total weight. A refined cell passes its weight to its children,
+  and a coarsened cell takes the mean weight of its children. Only `DMP4EST` and `DMP8EST` support weights.
+
+.seealso: `DM`, `DMFOREST`, `DMForestGetCellWeights()`, `DMForestSetWeightCapacity()`, `DMForestSetCellWeightFactor()`
 @*/
 PetscErrorCode DMForestSetCellWeights(DM dm, PetscReal weights[], PetscCopyMode copyMode)
 {
