@@ -3909,7 +3909,7 @@ static PetscErrorCode DMPforestMapCoordinates(DM dm, DM plex)
         } else {
           p4est_quadrant_t *ghosts = (p4est_quadrant_t *)pforest->ghost->ghosts.array;
 
-          coarsePoint = ghosts[cell - cLocalEnd].p.which_tree;
+          coarsePoint = ghosts[cell - cLocalEnd + cLocalStart].p.which_tree;
         }
       }
       for (i = 0; i < nCoords; i++) {
