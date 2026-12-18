@@ -119,3 +119,5 @@ PETSC_EXTERN PetscErrorCode DMP4estGetPartitionForCoarsening(DM, PetscBool *);
 PETSC_EXTERN PetscErrorCode DMP4estSetPartitionForCoarsening(DM, PetscBool);
 PETSC_EXTERN PetscErrorCode DMP8estGetPartitionForCoarsening(DM, PetscBool *);
 PETSC_EXTERN PetscErrorCode DMP8estSetPartitionForCoarsening(DM, PetscBool);
+PETSC_EXTERN PetscErrorCode DMP4estGetCellKeys(DM, PetscInt[], PetscInt[], PetscInt[]);
+PETSC_EXTERN PetscErrorCode DMP8estGetCellKeys(DM, PetscInt[], PetscInt[], PetscInt[]);
