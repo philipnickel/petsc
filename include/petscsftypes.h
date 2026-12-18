@@ -33,6 +33,7 @@ typedef struct _p_PetscSF *PetscSF;
 . `PETSCSFGATHERV`    - use MPI_Igatherv and MPI_Iscatterv operations
 . `PETSCSFGATHER`     - use MPI_Igather and MPI_Iscatter operations
 . `PETSCSFALLTOALL`   - use MPI_Ialltoall operations
+. `PETSCSFSHM`        - use an MPI shared-memory window within one node
 - `PETSCSFWINDOW`     - use MPI_Win operations
 
   Note:
@@ -48,6 +49,7 @@ typedef const char *PetscSFType;
 #define PETSCSFGATHERV    "gatherv"
 #define PETSCSFGATHER     "gather"
 #define PETSCSFALLTOALL   "alltoall"
+#define PETSCSFSHM        "shm"
 #define PETSCSFWINDOW     "window"
 
 /*S

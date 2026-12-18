@@ -97,7 +97,8 @@ struct _n_PetscSFLink {
 
   PetscErrorCode (*h_FetchAndAddLocal)(PetscSFLink, PetscInt, PetscInt, PetscSFPackOpt, const PetscInt *, void *, PetscInt, PetscSFPackOpt, const PetscInt *, const void *, void *);
 
-  PetscBool deviceinited; /* Are device related fields initialized? */
+  PetscInt64 shmop;        /* Operation number of the transaction, used by PETSCSFSHM */
+  PetscBool  deviceinited; /* Are device related fields initialized? */
 #if PetscDefined(HAVE_DEVICE)
   /* These fields are lazily initialized in a sense that only when device pointers are passed to an SF, the SF
      will set them, otherwise it just leaves them alone. Packing routines using regular ops when there are no data race chances.
