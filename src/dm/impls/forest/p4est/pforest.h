@@ -4536,6 +4536,91 @@ PETSC_EXTERN PetscErrorCode DMPforestSetPartitionForCoarsening(DM dm, PetscBool 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+  #if !defined(P4_TO_P8)
+    #define DMPforestGetCellKeys DMP4estGetCellKeys
+  #else
+    #define DMPforestGetCellKeys DMP8estGetCellKeys
+  #endif
+
+/*@
+  DMP4estGetCellKeys - Get the octree key of every cell in the cell chart of a `DMP4EST` or `DMP8EST` forest
+
+  Not Collective
+
+  Input Parameter:
+. dm - the set-up forest
+
+  Output Parameters:
++ tree   - the base-mesh cell (tree) holding each cell, or `NULL`
+. level  - the refinement level of each cell, or `NULL`
+- coords - the index of each cell along each direction of its tree, counted at the cell's level, `dim` per cell, or `NULL`
+
+  Level: advanced
+
+  Notes:
+  Each array has one entry (`coords`: `dim` entries) per cell of `DMForestGetCellChart()`, ghost cells included,
+  in the order of the cells of the `DMPLEX` that the forest converts to. A cell of level `l` with index `i` along a
+  direction spans `[i, i + 1] / 2^l` of its tree along that direction, in the tree's reference coordinates.
+
+  `DMP8estGetCellKeys()` is the same for `DMP8EST`.
+
+.seealso: `DM`, `DMFOREST`, `DMP4EST`, `DMP8EST`, `DMForestGetCellChart()`, `DMForestGetCellSF()`
+@*/
+PETSC_EXTERN PetscErrorCode DMPforestGetCellKeys(DM dm, PetscInt tree[], PetscInt level[], PetscInt coords[])
+{
+  DM_Forest_pforest *pforest;
+  p4est_quadrant_t  *ghosts = NULL;
+  PetscInt           cStart, cEnd, cLocalStart, cLocalEnd, nGhostPre = 0;
+
+  PetscFunctionBegin;
+  PetscValidHeaderSpecific(dm, DM_CLASSID, 1);
+  PetscCall(DMForestGetCellChart(dm, &cStart, &cEnd));
+  pforest     = (DM_Forest_pforest *)((DM_Forest *)dm->data)->data;
+  cLocalStart = pforest->cLocalStart;
+  cLocalEnd   = pforest->cLocalEnd;
+  if (cEnd - cStart > cLocalEnd - cLocalStart) {
+    PetscMPIInt rank;
+
+    PetscCallMPI(MPI_Comm_rank(PetscObjectComm((PetscObject)dm), &rank));
+    ghosts    = (p4est_quadrant_t *)pforest->ghost->ghosts.array;
+    nGhostPre = (PetscInt)pforest->ghost->proc_offsets[rank];
+  }
+  for (PetscInt c = cStart; c < cEnd; c++) {
+    const p4est_quadrant_t *q;
+    p4est_topidx_t          t;
+
+    if (c < cLocalStart || c >= cLocalEnd) {
+      q = &ghosts[c < cLocalStart ? c - cStart : c - cLocalEnd + nGhostPre];
+      t = q->p.piggy3.which_tree;
+    } else {
+      PetscInt local = c - cLocalStart;
+
+      for (t = pforest->forest->first_local_tree; t <= pforest->forest->last_local_tree; t++) {
+        p4est_tree_t *ptree = &(((p4est_tree_t *)pforest->forest->trees->array)[t]);
+
+        if (local < (PetscInt)(ptree->quadrants_offset + ptree->quadrants.elem_count)) break;
+      }
+      {
+        p4est_tree_t *ptree = &(((p4est_tree_t *)pforest->forest->trees->array)[t]);
+
+        q = &((p4est_quadrant_t *)ptree->quadrants.array)[local - (PetscInt)ptree->quadrants_offset];
+      }
+    }
+    if (tree) tree[c - cStart] = (PetscInt)t;
+    if (level) level[c - cStart] = (PetscInt)q->level;
+    if (coords) {
+      const int shift = P4EST_MAXLEVEL - q->level;
+
+      coords[P4EST_DIM * (c - cStart) + 0] = (PetscInt)(q->x >> shift);
+      coords[P4EST_DIM * (c - cStart) + 1] = (PetscInt)(q->y >> shift);
+  #if defined(P4_TO_P8)
+      coords[P4EST_DIM * (c - cStart) + 2] = (PetscInt)(q->z >> shift);
+  #endif
+    }
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 static PetscErrorCode DMPforestGetPlex(DM dm, DM *plex)
 {
   DM_Forest_pforest *pforest;
