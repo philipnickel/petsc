@@ -193,6 +193,12 @@ int main(int argc, char **argv)
          args: -sf_type {{basic neighbor}}
 
       test:
+         suffix: 2_shm
+         nsize: 3
+         args: -sf_type shm
+         requires: defined(PETSC_HAVE_MPI_PROCESS_SHARED_MEMORY)
+
+      test:
          suffix: 3
          nsize: 3
 

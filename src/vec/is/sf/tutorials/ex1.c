@@ -638,4 +638,16 @@ int main(int argc, char **argv)
       nsize: 4
       args: -sf_type basic -test_all -test_bcastop 0 -test_fetchandop 0 -test_vector
 
+   test:
+      suffix: 10_shm
+      nsize: 4
+      args: -sf_type shm -test_all -test_bcastop 0 -test_fetchandop 0
+      requires: defined(PETSC_HAVE_MPI_PROCESS_SHARED_MEMORY)
+
+   test:
+      suffix: fetchandop_shm
+      nsize: 4
+      args: -sf_type shm -test_fetchandop
+      requires: defined(PETSC_HAVE_MPI_PROCESS_SHARED_MEMORY)
+
 TEST*/
