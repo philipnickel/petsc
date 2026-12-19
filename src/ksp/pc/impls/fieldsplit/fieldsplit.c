@@ -442,8 +442,10 @@ static PetscErrorCode PCFieldSplitSetDefaults(PC pc)
           PetscCall(ISDestroy(&fields[f]));
         }
       } else {
-        for (j = 0; j < numFields; j++) PetscCall(DMDestroy(dms + j));
-        PetscCall(PetscFree(dms));
+        if (dms) {
+          for (j = 0; j < numFields; j++) PetscCall(DMDestroy(dms + j));
+          PetscCall(PetscFree(dms));
+        }
         PetscCall(PetscMalloc1(i, &dms));
         for (j = 0; j < i; ++j) dms[j] = subdm[j];
       }
