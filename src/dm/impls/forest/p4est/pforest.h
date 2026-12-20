@@ -4635,6 +4635,26 @@ static PetscErrorCode DMPforestGetPlex(DM dm, DM *plex)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+  #define DMPforestComputeInterpolatorSameForest _append_pforest(DMPforestComputeInterpolatorSameForest)
+/* Clones of one forest share the mesh, so the transfer changes only the discretization, as in DMPlexComputeInterpolatorNested() */
+static PetscErrorCode DMPforestComputeInterpolatorSameForest(DM dmCoarse, DM dmFine, Mat In)
+{
+  DM    plex, plexC, plexF;
+  void *ctx;
+
+  PetscFunctionBegin;
+  PetscCall(DMPforestGetPlex(dmFine, &plex));
+  PetscCall(DMClone(plex, &plexC));
+  PetscCall(DMShareDiscretization(dmCoarse, plexC));
+  PetscCall(DMClone(plex, &plexF));
+  PetscCall(DMShareDiscretization(dmFine, plexF));
+  PetscCall(DMGetApplicationContext(dmFine, &ctx));
+  PetscCall(DMPlexComputeInterpolatorNested(plexC, plexF, PETSC_FALSE, In, ctx));
+  PetscCall(DMDestroy(&plexF));
+  PetscCall(DMDestroy(&plexC));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
   #define DMCreateInterpolation_pforest _append_pforest(DMCreateInterpolation)
 static PetscErrorCode DMCreateInterpolation_pforest(DM dmCoarse, DM dmFine, Mat *interpolation, Vec *scaling)
 {
@@ -4653,14 +4673,14 @@ static PetscErrorCode DMCreateInterpolation_pforest(DM dmCoarse, DM dmFine, Mat 
   PetscCall(MatSetType(*interpolation, MATAIJ));
 
   PetscCall(DMGetCoarseDM(dmFine, &cdm));
-  PetscCheck(cdm == dmCoarse, PetscObjectComm((PetscObject)dmFine), PETSC_ERR_SUP, "Only interpolation from coarse DM for now");
-
-  {
+  if (dmCoarse->data == dmFine->data) PetscCall(DMPforestComputeInterpolatorSameForest(dmCoarse, dmFine, *interpolation));
+  else {
     DM        plexF, plexC;
     PetscSF   sf;
     PetscInt *cids;
     PetscInt  dofPerDim[4] = {1, 1, 1, 1};
 
+    PetscCheck(cdm == dmCoarse, PetscObjectComm((PetscObject)dmFine), PETSC_ERR_SUP, "Only interpolation from coarse DM or between clones of one forest for now");
     PetscCall(DMPforestGetPlex(dmCoarse, &plexC));
     PetscCall(DMPforestGetPlex(dmFine, &plexF));
     PetscCall(DMPforestGetTransferSF_Internal(dmCoarse, dmFine, dofPerDim, &sf, PETSC_TRUE, &cids));
@@ -4671,7 +4691,7 @@ static PetscErrorCode DMCreateInterpolation_pforest(DM dmCoarse, DM dmFine, Mat 
   }
   PetscCall(MatViewFromOptions(*interpolation, NULL, "-interp_mat_view"));
   /* Use naive scaling */
-  PetscCall(DMCreateInterpolationScale(dmCoarse, dmFine, *interpolation, scaling));
+  if (scaling) PetscCall(DMCreateInterpolationScale(dmCoarse, dmFine, *interpolation, scaling));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
