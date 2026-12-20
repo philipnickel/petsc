@@ -2951,6 +2951,67 @@ PetscErrorCode DMPlexComputeBdIntegral(DM dm, Vec X, DMLabel label, PetscInt num
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* On one mesh each cell couples its fine closure to its coarse closure, so per-cell counts bound every row without hashing all entries.
+   Counts for rows owned by another process go to both its diagonal and off-diagonal blocks, since their column split is not known here. */
+static PetscErrorCode DMPlexPreallocateInterpolatorSameMesh_Private(DM dmf, PetscSection fsection, PetscSection fglobalSection, DM dmc, PetscSection csection, PetscSection cglobalSection, PetscInt cStart, PetscInt cEnd, Mat In)
+{
+  PetscSF     sf;
+  PetscLayout rmap;
+  PetscInt   *dnz, *onz, *remote, *leafRows = NULL, *leafCounts = NULL;
+  PetscInt    rStart, rEnd, cBegin, cFinish, N, nleaves = 0, maxLeaves = 0;
+
+  PetscFunctionBegin;
+  PetscCall(MatGetOwnershipRange(In, &rStart, &rEnd));
+  PetscCall(MatGetOwnershipRangeColumn(In, &cBegin, &cFinish));
+  PetscCall(MatGetSize(In, NULL, &N));
+  PetscCall(PetscCalloc3(rEnd - rStart, &dnz, rEnd - rStart, &onz, rEnd - rStart, &remote));
+  for (PetscInt cell = cStart; cell < cEnd; ++cell) {
+    PetscInt *rows = NULL, *cols = NULL;
+    PetscInt  numRows, numCols, diag = 0, off = 0;
+
+    PetscCall(DMPlexGetClosureIndices(dmc, csection, cglobalSection, cell, PETSC_FALSE, &numCols, &cols, NULL, NULL));
+    for (PetscInt j = 0; j < numCols; ++j) {
+      if (cols[j] < 0) continue;
+      if (cols[j] >= cBegin && cols[j] < cFinish) ++diag;
+      else ++off;
+    }
+    PetscCall(DMPlexRestoreClosureIndices(dmc, csection, cglobalSection, cell, PETSC_FALSE, &numCols, &cols, NULL, NULL));
+    PetscCall(DMPlexGetClosureIndices(dmf, fsection, fglobalSection, cell, PETSC_FALSE, &numRows, &rows, NULL, NULL));
+    for (PetscInt i = 0; i < numRows; ++i) {
+      if (rows[i] < 0) continue;
+      if (rows[i] >= rStart && rows[i] < rEnd) {
+        dnz[rows[i] - rStart] += diag;
+        onz[rows[i] - rStart] += off;
+      } else {
+        if (nleaves == maxLeaves) {
+          maxLeaves = PetscMax(2 * maxLeaves, 64);
+          PetscCall(PetscRealloc(maxLeaves * sizeof(PetscInt), &leafRows));
+          PetscCall(PetscRealloc(maxLeaves * sizeof(PetscInt), &leafCounts));
+        }
+        leafRows[nleaves]   = rows[i];
+        leafCounts[nleaves] = diag + off;
+        ++nleaves;
+      }
+    }
+    PetscCall(DMPlexRestoreClosureIndices(dmf, fsection, fglobalSection, cell, PETSC_FALSE, &numRows, &rows, NULL, NULL));
+  }
+  PetscCall(PetscSFCreate(PetscObjectComm((PetscObject)In), &sf));
+  PetscCall(MatGetLayouts(In, &rmap, NULL));
+  PetscCall(PetscSFSetGraphLayout(sf, rmap, nleaves, NULL, PETSC_COPY_VALUES, leafRows));
+  PetscCall(PetscSFReduceBegin(sf, MPIU_INT, leafCounts, remote, MPI_SUM));
+  PetscCall(PetscSFReduceEnd(sf, MPIU_INT, leafCounts, remote, MPI_SUM));
+  PetscCall(PetscSFDestroy(&sf));
+  for (PetscInt r = 0; r < rEnd - rStart; ++r) {
+    dnz[r] = PetscMin(dnz[r] + remote[r], cFinish - cBegin);
+    onz[r] = PetscMin(onz[r] + remote[r], N - (cFinish - cBegin));
+  }
+  PetscCall(MatXAIJSetPreallocation(In, 1, dnz, onz, NULL, NULL));
+  PetscCall(PetscFree(leafRows));
+  PetscCall(PetscFree(leafCounts));
+  PetscCall(PetscFree3(dnz, onz, remote));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /*@
   DMPlexComputeInterpolatorNested - Form the local portion of the interpolation matrix from the coarse `DM` to a uniformly refined `DM`.
 
@@ -3133,7 +3194,8 @@ PetscErrorCode DMPlexComputeInterpolatorNested(DM dmc, DM dmf, PetscBool isRefin
   }
   if (mesh->printFEM > 1) PetscCall(DMPrintCellMatrix(0, name, rTotDim, cTotDim, elemMat));
   /* Preallocate matrix */
-  {
+  if (!isRefined) PetscCall(DMPlexPreallocateInterpolatorSameMesh_Private(dmf, fsection, fglobalSection, dmc, csection, cglobalSection, cStart, cEnd, In));
+  else {
     Mat          preallocator;
     PetscScalar *vals;
     PetscInt    *cellCIndices, *cellFIndices;
@@ -3147,12 +3209,8 @@ PetscErrorCode DMPlexComputeInterpolatorNested(DM dmc, DM dmf, PetscBool isRefin
     PetscCall(PetscCalloc3(rTotDim * cTotDim, &vals, cTotDim, &cellCIndices, rTotDim, &cellFIndices));
     if (locRows || locCols) {
       for (cell = cStart; cell < cEnd; ++cell) {
-        if (isRefined) {
-          PetscCall(DMPlexMatGetClosureIndicesRefined(dmf, fsection, fglobalSection, dmc, csection, cglobalSection, cell, cellCIndices, cellFIndices));
-          PetscCall(MatSetValues(preallocator, rTotDim, cellFIndices, cTotDim, cellCIndices, vals, INSERT_VALUES));
-        } else {
-          PetscCall(DMPlexMatSetClosureGeneral(dmf, fsection, fglobalSection, PETSC_FALSE, dmc, csection, cglobalSection, PETSC_FALSE, preallocator, cell, vals, INSERT_VALUES));
-        }
+        PetscCall(DMPlexMatGetClosureIndicesRefined(dmf, fsection, fglobalSection, dmc, csection, cglobalSection, cell, cellCIndices, cellFIndices));
+        PetscCall(MatSetValues(preallocator, rTotDim, cellFIndices, cTotDim, cellCIndices, vals, INSERT_VALUES));
       }
     }
     PetscCall(PetscFree3(vals, cellCIndices, cellFIndices));
