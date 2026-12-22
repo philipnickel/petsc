@@ -2116,14 +2116,14 @@ static PetscErrorCode DMReferenceTreeGetChildSymmetry_pforest(DM dm, PetscInt pa
   }
   /* get the cone size and symmetry swap */
   PetscCall(DMPlexGetConeSize(dm, parent, &coneSize));
-  ABswap = DihedralSwap(coneSize, parentOrientA, parentOrientB);
+  ABswap = DihedralCompose(coneSize, parentOrientB, DihedralInvert(coneSize, parentOrientA));
   if (dim == 2) {
     /* orientations refer to cones: we want them to refer to vertices:
      * if it's a rotation, they are the same, but if the order is reversed, a
      * permutation that puts side i first does *not* put vertex i first */
     oAvert     = (parentOrientA >= 0) ? parentOrientA : -((-parentOrientA % coneSize) + 1);
     oBvert     = (parentOrientB >= 0) ? parentOrientB : -((-parentOrientB % coneSize) + 1);
-    ABswapVert = DihedralSwap(coneSize, oAvert, oBvert);
+    ABswapVert = DihedralCompose(coneSize, oBvert, DihedralInvert(coneSize, oAvert));
   } else {
     oAvert     = parentOrientA;
     oBvert     = parentOrientB;
