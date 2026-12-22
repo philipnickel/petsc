@@ -1,16 +1,16 @@
   0 SNES Function norm 1.886502775317e+01
     0 SNES Function norm 1.886502775317e+01
-    1 SNES Function norm 1.408969575381e-04
-      0 SNES Function norm 1.527794563471e-04
-      1 SNES Function norm 1.073143296472e-09
-        0 SNES Function norm 1.149774574540e-09
-        1 SNES Function norm 1.144596431470e-14
-      0 SNES Function norm 8.113635579843e-10
-      1 SNES Function norm 1.016194729139e-14
-    0 SNES Function norm 4.583320247705e-04
-    1 SNES Function norm 3.464048517926e-09
-  1 SNES Function norm 3.464048517926e-09
-  L_2 Error: 5.26417e-10
+    1 SNES Function norm 1.408969575434e-04
+      0 SNES Function norm 1.548803312914e-04
+      1 SNES Function norm 1.066254401387e-09
+        0 SNES Function norm 1.149348067156e-09
+        1 SNES Function norm 1.028060826361e-14
+      0 SNES Function norm 7.431196906233e-10
+      1 SNES Function norm 8.981426831563e-15
+    0 SNES Function norm 1.104818467465e-04
+    1 SNES Function norm 1.053730390231e-09
+  1 SNES Function norm 1.053730390231e-09
+  L_2 Error: 2.04817e-10
   Nonlinear solve converged due to CONVERGED_FNORM_RELATIVE iterations 1
 SNES Object: 1 MPI process
   type: fas
@@ -21,7 +21,7 @@ SNES Object: 1 MPI process
       type: newtonls
       maximum iterations=50, maximum function evaluations=10000
       tolerances: relative=1e-08, absolute=1e-50, solution=1e-08
-      total number of linear solver iterations=34
+      total number of linear solver iterations=35
       total number of function evaluations=1
       norm schedule ALWAYS
       SNESLineSearch Object: (fas_coarse_) 1 MPI process
@@ -50,7 +50,7 @@ SNES Object: 1 MPI process
       type: newtonls
       maximum iterations=1, maximum function evaluations=10000
       tolerances: relative=0., absolute=0., solution=0.
-      total number of linear solver iterations=44
+      total number of linear solver iterations=42
       total number of function evaluations=2
       norm schedule FINALONLY
       SNESLineSearch Object: (fas_levels_1_) 1 MPI process
@@ -82,7 +82,7 @@ SNES Object: 1 MPI process
       type: newtonls
       maximum iterations=1, maximum function evaluations=10000
       tolerances: relative=0., absolute=0., solution=0.
-      total number of linear solver iterations=84
+      total number of linear solver iterations=67
       total number of function evaluations=2
       norm schedule FINALONLY
       SNESLineSearch Object: (fas_levels_2_) 1 MPI process

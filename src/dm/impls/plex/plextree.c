@@ -134,14 +134,14 @@ static PetscErrorCode DMPlexReferenceTreeGetChildSymmetry_Default(DM dm, PetscIn
   }
   /* get the cone size and symmetry swap */
   PetscCall(DMPlexGetConeSize(dm, parent, &coneSize));
-  ABswap = DihedralSwap(coneSize, parentOrientA, parentOrientB);
+  ABswap = DihedralCompose(coneSize, parentOrientB, DihedralInvert(coneSize, parentOrientA));
   if (dim == 2) {
     /* orientations refer to cones: we want them to refer to vertices:
      * if it's a rotation, they are the same, but if the order is reversed, a
      * permutation that puts side i first does *not* put vertex i first */
     oAvert     = (parentOrientA >= 0) ? parentOrientA : -((-parentOrientA % coneSize) + 1);
     oBvert     = (parentOrientB >= 0) ? parentOrientB : -((-parentOrientB % coneSize) + 1);
-    ABswapVert = DihedralSwap(coneSize, oAvert, oBvert);
+    ABswapVert = DihedralCompose(coneSize, oBvert, DihedralInvert(coneSize, oAvert));
   } else {
     ABswapVert = ABswap;
   }
@@ -2721,21 +2721,21 @@ PetscErrorCode DMPlexComputeInterpolatorTree(DM coarse, DM fine, PetscSF coarseT
             PetscInt f;
             for (f = 0; f < numFields; f++) {
               PetscInt numRows = offsets[f + 1] - offsets[f], row;
-              for (row = 0; row < numRows; row++) PetscCall(MatSetValue(mat, rowIndices[offsets[f] + row], pInd[newOffsets[f] + row], 1., INSERT_VALUES));
+              for (row = 0; row < numRows; row++) PetscCall(MatSetValue(mat, rowIndices[offsets[f] + row], pInd[newOffsets[f] + row], 1., ADD_VALUES));
             }
           } else {
             PetscInt numRows = gDof, row;
-            for (row = 0; row < numRows; row++) PetscCall(MatSetValue(mat, rowIndices[row], pInd[row], 1., INSERT_VALUES));
+            for (row = 0; row < numRows; row++) PetscCall(MatSetValue(mat, rowIndices[row], pInd[row], 1., ADD_VALUES));
           }
         } else { /* interpolate from all */
           if (numFields) {
             for (PetscInt f = 0; f < numFields; f++) {
               PetscInt numRows = offsets[f + 1] - offsets[f];
               PetscInt numCols = newOffsets[f + 1] - newOffsets[f];
-              PetscCall(MatSetValues(mat, numRows, &rowIndices[offsets[f]], numCols, &pInd[newOffsets[f]], refPointFieldMats[childId - pRefStart][f], INSERT_VALUES));
+              PetscCall(MatSetValues(mat, numRows, &rowIndices[offsets[f]], numCols, &pInd[newOffsets[f]], refPointFieldMats[childId - pRefStart][f], ADD_VALUES));
             }
           } else {
-            PetscCall(MatSetValues(mat, gDof, rowIndices, numColIndices, pInd, refPointFieldMats[childId - pRefStart][0], INSERT_VALUES));
+            PetscCall(MatSetValues(mat, gDof, rowIndices, numColIndices, pInd, refPointFieldMats[childId - pRefStart][0], ADD_VALUES));
           }
         }
       } else { /* interpolate from all */
@@ -2753,11 +2753,11 @@ PetscErrorCode DMPlexComputeInterpolatorTree(DM coarse, DM fine, PetscSF coarseT
               PetscInt     numInRows = rowOffsets[f + 1] - rowOffsets[f];
               PetscScalar *inMat     = &pMat[count];
 
-              PetscCall(MatSetValues(mat, numRows, &rowIndices[offsets[f]], numCols, &pInd[newOffsets[f]], inMat, INSERT_VALUES));
+              PetscCall(MatSetValues(mat, numRows, &rowIndices[offsets[f]], numCols, &pInd[newOffsets[f]], inMat, ADD_VALUES));
               count += numCols * numInRows;
             }
           } else {
-            PetscCall(MatSetValues(mat, gDof, rowIndices, numColIndices, pInd, pMat, INSERT_VALUES));
+            PetscCall(MatSetValues(mat, gDof, rowIndices, numColIndices, pInd, pMat, ADD_VALUES));
           }
         } else { /* multiply the incoming matrix by the child interpolation */
           if (numFields) {
@@ -2776,7 +2776,7 @@ PetscErrorCode DMPlexComputeInterpolatorTree(DM coarse, DM fine, PetscSF coarseT
                   pointWork[i * numCols + j] = val;
                 }
               }
-              PetscCall(MatSetValues(mat, numRows, &rowIndices[offsets[f]], numCols, &pInd[newOffsets[f]], pointWork, INSERT_VALUES));
+              PetscCall(MatSetValues(mat, numRows, &rowIndices[offsets[f]], numCols, &pInd[newOffsets[f]], pointWork, ADD_VALUES));
               count += numCols * numInRows;
             }
           } else { /* every dof gets a full row */
@@ -2792,7 +2792,7 @@ PetscErrorCode DMPlexComputeInterpolatorTree(DM coarse, DM fine, PetscSF coarseT
                 pointWork[i * numCols + j] = val;
               }
             }
-            PetscCall(MatSetValues(mat, numRows, rowIndices, numCols, pInd, pointWork, INSERT_VALUES));
+            PetscCall(MatSetValues(mat, numRows, rowIndices, numCols, pInd, pointWork, ADD_VALUES));
           }
         }
       }
